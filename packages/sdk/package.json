@@ -1,0 +1,39 @@
+{
+  "name": "@unilink/social",
+  "version": "0.1.0",
+  "description": "TypeScript SDK for UniLink Social Planner: publish, schedule and track posts on 13 social networks.",
+  "license": "MIT",
+  "author": "UniLink",
+  "homepage": "https://unil.ink/?utm_source=npm&utm_medium=oss&utm_campaign=unilink-social",
+  "keywords": [
+    "unilink",
+    "social-media",
+    "scheduler",
+    "instagram",
+    "tiktok",
+    "linkedin",
+    "bluesky",
+    "threads",
+    "mcp"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "engines": {
+    "node": ">=18.17"
+  }
+}
