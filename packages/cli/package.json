@@ -1,0 +1,42 @@
+{
+  "name": "@unilink/social-cli",
+  "version": "0.1.0",
+  "description": "The `unilink` command: publish, schedule and track social posts on 13 networks from your terminal with UniLink Social Planner.",
+  "license": "MIT",
+  "author": "UniLink",
+  "homepage": "https://unil.ink/?utm_source=npm&utm_medium=oss&utm_campaign=unilink-social",
+  "keywords": [
+    "unilink",
+    "cli",
+    "social-media",
+    "scheduler",
+    "twitter",
+    "linkedin",
+    "bluesky"
+  ],
+  "type": "module",
+  "bin": {
+    "unilink": "dist/bin.js"
+  },
+  "main": "./dist/cli.js",
+  "types": "./dist/cli.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/cli.d.ts",
+      "import": "./dist/cli.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@unilink/social": "0.1.0"
+  },
+  "engines": {
+    "node": ">=18.17"
+  }
+}
