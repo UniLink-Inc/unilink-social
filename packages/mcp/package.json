@@ -1,0 +1,43 @@
+{
+  "name": "@unilink/social-mcp",
+  "version": "0.1.0",
+  "description": "Local stdio MCP server for UniLink Social Planner: lets any MCP client publish and schedule posts on 13 social networks.",
+  "license": "MIT",
+  "author": "UniLink",
+  "homepage": "https://unil.ink/?utm_source=npm&utm_medium=oss&utm_campaign=unilink-social",
+  "keywords": [
+    "unilink",
+    "mcp",
+    "model-context-protocol",
+    "social-media",
+    "scheduler",
+    "claude",
+    "cursor"
+  ],
+  "type": "module",
+  "bin": {
+    "unilink-social-mcp": "dist/bin.js"
+  },
+  "main": "./dist/server.js",
+  "types": "./dist/server.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/server.d.ts",
+      "import": "./dist/server.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@unilink/social": "0.1.0"
+  },
+  "engines": {
+    "node": ">=18.17"
+  }
+}
