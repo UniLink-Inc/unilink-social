@@ -1,0 +1,42 @@
+{
+  "name": "n8n-nodes-unilink",
+  "version": "0.1.0",
+  "description": "n8n community node for UniLink Social Planner: publish, schedule and draft posts on 13 social networks.",
+  "license": "MIT",
+  "author": "UniLink",
+  "homepage": "https://unil.ink/?utm_source=npm&utm_medium=oss&utm_campaign=unilink-social",
+  "keywords": [
+    "n8n-community-node-package",
+    "n8n",
+    "unilink",
+    "social-media",
+    "scheduler"
+  ],
+  "main": "index.js",
+  "files": [
+    "dist",
+    "index.js",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-icons.mjs"
+  },
+  "n8n": {
+    "n8nNodesApiVersion": 1,
+    "credentials": [
+      "dist/credentials/UniLinkApi.credentials.js"
+    ],
+    "nodes": [
+      "dist/nodes/UniLink/UniLink.node.js"
+    ]
+  },
+  "devDependencies": {
+    "n8n-workflow": "~2.50.4"
+  },
+  "peerDependencies": {
+    "n8n-workflow": "*"
+  },
+  "engines": {
+    "node": ">=18.17"
+  }
+}

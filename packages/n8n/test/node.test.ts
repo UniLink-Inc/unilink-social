@@ -1,0 +1,116 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { IExecuteFunctions, ILoadOptionsFunctions } from 'n8n-workflow';
+import { parseResult, UniLink } from '../nodes/UniLink/UniLink.node.js';
+
+const reply = (text: string, isError = false) => ({
+  statusCode: 200,
+  body: { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) } },
+});
+
+/** A fake n8n context: node parameters per item, and a recorded httpRequestWithAuthentication. */
+function context(params: Record<string, unknown>[], replies: unknown[], continueOnFail = false) {
+  const http = vi.fn(async () => replies.shift());
+  const ctx = {
+    getInputData: () => params.map(() => ({ json: {} })),
+    getNodeParameter: (name: string, i: number, fallback?: unknown) => params[i]?.[name] ?? fallback,
+    getCurrentNodeParameter: (name: string) => params[0]?.[name],
+    getCredentials: async () => ({ apiKey: 'ulk_test', baseUrl: 'https://unilink.us/' }),
+    getExecutionId: () => 'exec:123',
+    getNode: () => ({ name: 'UniLink', type: 'uniLink', typeVersion: 1, position: [0, 0], parameters: {} }),
+    continueOnFail: () => continueOnFail,
+    helpers: { httpRequestWithAuthentication: http },
+  };
+  return { ctx, http };
+}
+
+describe('n8n node', () => {
+  it('publishes through the uniLinkApi credential with a per-item idempotency key', async () => {
+    const { ctx, http } = context(
+      [{ operation: 'publish', profileId: '42', content: 'Hi', platforms: ['twitter'], mediaUrls: 'https://e.org/a.jpg,\nhttps://e.org/b.jpg', tiktokPrivacy: '' }],
+      [reply('Sent.\r\ncampaignId=9 status=partial idempotentReplay=false\r\ntwitter: PUBLISHED postId=1 url=https://x.com/a\r\n')],
+    );
+
+    const [out] = await new UniLink().execute.call(ctx as unknown as IExecuteFunctions);
+
+    expect(http).toHaveBeenCalledTimes(1);
+    const [credential, request] = http.mock.calls[0] as unknown as [string, { url: string; body: { method: string; params: unknown } }];
+    expect(credential).toBe('uniLinkApi');
+    expect(request.url).toBe('https://unilink.us/mcp');
+    expect(request.body.method).toBe('tools/call');
+    expect(request.body.params).toEqual({
+      name: 'publish_to_social',
+      arguments: {
+        profileId: 42,
+        platforms: ['twitter'],
+        mediaUrls: ['https://e.org/a.jpg', 'https://e.org/b.jpg'],
+        content: 'Hi',
+        idempotencyKey: 'n8n-exec123-0',
+      },
+    });
+    expect(out?.[0]?.json).toMatchObject({ campaignId: 9, status: 'partial', idempotentReplay: false, platforms: [{ platform: 'twitter', status: 'PUBLISHED', postId: '1' }] });
+  });
+
+  it('schedules into the next free slot, drafts with message, lists and cancels', async () => {
+    const { ctx, http } = context(
+      [
+        { operation: 'schedule', profileId: 42, content: 'S', platforms: ['bluesky'], when: 'nextSlot' },
+        { operation: 'draft', profileId: 42, content: 'D', platforms: ['slack'] },
+        { operation: 'list', profileId: 42, status: 'draft', take: 5 },
+        { operation: 'cancel', profileId: 42, campaignId: 77 },
+      ],
+      [
+        reply('campaignId=1 status=scheduled scheduledAt=2030-01-01T10:00:00Z idempotentReplay=false'),
+        reply('campaignId=2 status=draft'),
+        reply('Campaigns for @maria (1 total, showing 1-1):\r\nPagination: {"hasMore":false,"nextSkip":null}\r\n'),
+        reply('campaignId=77 status=draft'),
+      ],
+    );
+
+    const [out] = await new UniLink().execute.call(ctx as unknown as IExecuteFunctions);
+
+    const sent = http.mock.calls.map((c) => (c as unknown as [string, { body: { params: { name: string; arguments: Record<string, unknown> } } }])[1].body.params);
+    expect(sent[0]).toMatchObject({ name: 'schedule_social_post', arguments: { useNextFreeSlot: true, content: 'S' } });
+    expect(sent[0]?.arguments).not.toHaveProperty('scheduleAt');
+    expect(sent[1]).toEqual({ name: 'create_social_draft', arguments: { profileId: 42, platforms: ['slack'], message: 'D' } });
+    expect(sent[2]).toEqual({ name: 'list_smm_campaigns', arguments: { profileId: 42, status: 'draft', take: 5 } });
+    expect(sent[3]).toEqual({ name: 'cancel_scheduled_post', arguments: { profileId: 42, campaignId: 77 } });
+    expect(out?.[0]?.json).toMatchObject({ status: 'scheduled', scheduledAt: '2030-01-01T10:00:00Z' });
+    expect(out?.[2]?.json).toMatchObject({ pagination: { hasMore: false, nextSkip: null } });
+  });
+
+  it('reports a tool error with its code, and keeps going when Continue On Fail is set', async () => {
+    const { ctx } = context(
+      [{ operation: 'cancel', profileId: 42, campaignId: 1 }],
+      [reply(JSON.stringify({ success: false, errorCode: 'NOT_FOUND', message: 'No such campaign.', retryable: false }), true)],
+      true,
+    );
+    const [out] = await new UniLink().execute.call(ctx as unknown as IExecuteFunctions);
+    expect(out?.[0]?.json).toEqual({ error: '[NOT_FOUND] No such campaign.' });
+
+    const failing = context([{ operation: 'cancel', profileId: 42, campaignId: 1 }], [{ statusCode: 401, body: { error: 'invalid_api_key', error_description: 'Revoked.' } }]);
+    await expect(new UniLink().execute.call(failing.ctx as unknown as IExecuteFunctions)).rejects.toThrow('UniLink refused the API key: Revoked.');
+  });
+
+  it('loads profiles and the connected platforms of the chosen profile', async () => {
+    const { ctx } = context(
+      [{ profileId: 42 }],
+      [
+        reply('Account: owner@example.org\r\nPlan: 1\r\nProfiles (1):\r\n  - [ID: 42] @maria — Maria Studio\r\n'),
+        reply('Connected accounts:\r\n  Facebook Page: Maria Studio (ID: 5) [posts go here]\r\n  Twitter/X: @maria (ID: 6)\r\n  Instagram: NOT connected\r\n'),
+      ],
+    );
+    const node = new UniLink();
+    const load = ctx as unknown as ILoadOptionsFunctions;
+    expect(await node.methods.loadOptions.getProfiles.call(load)).toEqual([{ name: '@maria (Maria Studio)', value: 42 }]);
+    expect(await node.methods.loadOptions.getPlatforms.call(load)).toEqual([
+      { name: 'Facebook: Maria Studio', value: 'facebook' },
+      { name: 'X (Twitter): @maria', value: 'twitter' },
+    ]);
+  });
+
+  it('parseResult keeps the error text with its spaces', () => {
+    expect(parseResult('campaignId=3 status=failed\nlinkedin: FAILED postId=8 error=token expired, reconnect').platforms).toEqual([
+      { platform: 'linkedin', status: 'FAILED', postId: '8', error: 'token expired, reconnect' },
+    ]);
+  });
+});
