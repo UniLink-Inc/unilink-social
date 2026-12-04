@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "baseUrl": ".",
+    "paths": {
+      "@unilink/social": ["packages/sdk/src/index.ts"]
+    }
+  },
+  "include": [
+    "packages/*/src/**/*.ts",
+    "packages/*/test/**/*.ts",
+    "packages/n8n/credentials/**/*.ts",
+    "packages/n8n/nodes/**/*.ts",
+    "vitest.config.ts"
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "name": "unilink-social-monorepo",
+  "private": true,
+  "type": "module",
+  "description": "Open-source clients for UniLink Social Planner: SDK, MCP server, CLI and n8n node.",
+  "license": "MIT",
+  "workspaces": [
+    "packages/sdk",
+    "packages/mcp",
+    "packages/cli",
+    "packages/n8n"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm test && npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "typescript": "~5.9.3",
+    "vitest": "~3.2.7"
+  },
+  "engines": {
+    "node": ">=18.17"
+  }
+}
