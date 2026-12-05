@@ -3,9 +3,13 @@ import type { IExecuteFunctions, ILoadOptionsFunctions } from 'n8n-workflow';
 import { UniLinkApi } from '../credentials/UniLinkApi.credentials.js';
 import { checkBaseUrl, idempotencyKey, parseResult, toUtcIso, UniLink } from '../nodes/UniLink/UniLink.node.js';
 
-const reply = (text: string, isError = false) => ({
+const reply = (text: string, isError = false, structuredContent?: Record<string, unknown>) => ({
   statusCode: 200,
-  body: { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) } },
+  body: {
+    jsonrpc: '2.0',
+    id: 1,
+    result: { content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}), ...(structuredContent ? { structuredContent } : {}) },
+  },
 });
 
 /** A fake n8n context: node parameters per item, and a recorded httpRequestWithAuthentication. */
@@ -115,6 +119,62 @@ describe('n8n node', () => {
     expect(await node.methods.loadOptions.getPlatforms.call(load)).toEqual([
       { name: 'Facebook: Maria Studio', value: 'facebook' },
       { name: 'X (Twitter): @maria', value: 'twitter' },
+    ]);
+  });
+
+  it('outputs structuredContent plus the text when the server sends it', async () => {
+    const structured = {
+      campaignId: 812,
+      title: 'Launch',
+      status: 'partial',
+      nextFreeSlot: false,
+      idempotentReplay: false,
+      platforms: [
+        { platform: 'twitter', status: 'PUBLISHED', postId: 4410, url: 'https://x.com/a' },
+        { platform: 'telegram', status: 'SKIPPED', error: 'Telegram is not connected' },
+      ],
+    };
+    const list = { profileId: 42, total: 3, skip: 0, hasMore: true, nextSkip: 1, campaigns: [{ id: 5, status: 'completed', platforms: ['twitter'], createdAt: '2026-03-01T10:00:00Z', posts: [] }] };
+    const text = 'Sent.\r\ncampaignId=1 status=failed idempotentReplay=true\r\n';
+    const { ctx } = context(
+      [
+        { operation: 'publish', profileId: 42, content: 'Hi', platforms: ['twitter', 'telegram'] },
+        { operation: 'list', profileId: 42, take: 1 },
+      ],
+      [reply(text, false, structured), reply('Campaigns for @maria (3 total, showing 1-1):\r\n', false, list)],
+    );
+
+    const [out] = await new UniLink().execute.call(ctx as unknown as IExecuteFunctions);
+
+    expect(out?.[0]?.json).toEqual({ ...structured, text });
+    expect(out?.[1]?.json).toEqual({ ...list, text: 'Campaigns for @maria (3 total, showing 1-1):\r\n' });
+  });
+
+  it('loads profiles and platforms from structuredContent when present', async () => {
+    const { ctx } = context(
+      [{ profileId: 42 }],
+      [
+        reply('Plan: 1', false, { planId: 1, profiles: [{ id: 42, username: 'maria', name: 'Maria Studio' }, { id: 43, username: 'second' }] }),
+        reply('Connected accounts:', false, {
+          profileId: 42,
+          platforms: [
+            { platform: 'facebook', status: 'connected', accounts: [{ id: 5, name: 'Old Page', postsHere: false }, { id: 6, name: 'Maria Studio', postsHere: true }] },
+            { platform: 'tiktok', status: 'action_needed', accounts: [], note: 'Connect it for posting in the UniLink Dashboard' },
+            { platform: 'instagram', status: 'not_connected', accounts: [] },
+            { platform: 'twitter', status: 'connected', accounts: [{ id: 7, name: 'maria', postsHere: true }] },
+          ],
+        }),
+      ],
+    );
+    const node = new UniLink();
+    const load = ctx as unknown as ILoadOptionsFunctions;
+    expect(await node.methods.loadOptions.getProfiles.call(load)).toEqual([
+      { name: '@maria (Maria Studio)', value: 42 },
+      { name: '@second (Untitled)', value: 43 },
+    ]);
+    expect(await node.methods.loadOptions.getPlatforms.call(load)).toEqual([
+      { name: 'Facebook: Maria Studio', value: 'facebook' },
+      { name: 'X (Twitter): maria', value: 'twitter' },
     ]);
   });
 
