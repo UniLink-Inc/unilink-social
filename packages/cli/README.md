@@ -10,6 +10,9 @@ unilink accounts                   # what is connected
 unilink post "Launch day!" --to x,linkedin,bluesky
 ```
 
+The CLI requires UniLink API with structured results (December 2026 or later); an older server fails with
+`UNSUPPORTED_SERVER`.
+
 The key must be for all profiles, with the scopes profile:read, social:read and social:write. `login` stores it in
 `~/.config/unilink/config.json` (`%APPDATA%\unilink\config.json` on Windows), readable only by you.
 `UNILINK_API_KEY` in the environment takes precedence. `login` asks for the key without echoing it; `login --key

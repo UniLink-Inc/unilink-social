@@ -1,6 +1,7 @@
 /**
  * Error codes. The tool codes are the server's closed set (a tool error's `errorCode`); the rest are added by this SDK
- * for failures that happen before a tool runs (HTTP auth, JSON-RPC refusals, network).
+ * for failures that happen before a tool runs (HTTP auth, JSON-RPC refusals, network) or after it answers
+ * (UNSUPPORTED_SERVER: the answer has no structured result, so the UniLink API is older than this SDK needs).
  */
 export type ErrorCode =
   | 'INVALID_ARGUMENT'
@@ -20,6 +21,7 @@ export type ErrorCode =
   | 'PROTOCOL_ERROR'
   | 'HTTP_ERROR'
   | 'NETWORK_ERROR'
+  | 'UNSUPPORTED_SERVER'
   | (string & {});
 
 export interface UniLinkErrorInit {

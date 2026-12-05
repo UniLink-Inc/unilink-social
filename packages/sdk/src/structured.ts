@@ -1,6 +1,7 @@
-// Readers for the tools' structuredContent (MCP 2025-06-18): the same facts as the text, typed, as each tool's outputSchema
-// declares them. A field without a value is left out by the server, never null. Only the fields listed here are read, so a
-// field the server adds later is ignored; a field of the wrong type is treated as absent.
+// Readers for the tools' structuredContent (MCP 2025-06-18), as each tool's outputSchema in UniLink-Core declares it
+// (UnilinkApp/Mcp/McpSocialOutput.cs). The server leaves out a field without a value, never sends null, and always sends
+// the schema's required fields. Only the fields listed here are read, so a field the server adds later is ignored; a field
+// of the wrong type is treated as absent (a required one falls back to 0, '', false, 'unknown' or an empty list).
 
 import {
   PLATFORMS,
@@ -29,7 +30,7 @@ import {
 
 type Json = Record<string, unknown>;
 
-/** The result's structuredContent when it is a JSON object, else undefined (a server without the feature sends none). */
+/** The result's structuredContent when it is a JSON object, else undefined. */
 export function structuredOf(result: ToolResult): Json | undefined {
   return isObject(result.structuredContent) ? result.structuredContent : undefined;
 }
@@ -53,11 +54,7 @@ export function accountInfoFrom(s: Json, text: string): AccountInfo {
     text,
   };
   put(info, 'email', str(s.email));
-  const planId = num(s.planId);
-  if (planId !== undefined) {
-    info.plan = String(planId);
-    info.planId = planId;
-  }
+  put(info, 'planId', num(s.planId));
   put(info, 'planName', str(s.planName));
   return info;
 }
@@ -84,8 +81,7 @@ export function connectedAccountsFrom(s: Json, text: string): ConnectedAccounts 
     for (const a of row.accounts) accounts.push({ platform: row.platform, label: a.name ?? '', id: a.id, postsHere: a.postsHere });
     if (row.status === 'not_connected' && !notConnected.includes(row.platform)) notConnected.push(row.platform);
   }
-  const out: ConnectedAccounts = { accounts, notConnected, platforms, text };
-  put(out, 'profileId', num(s.profileId));
+  const out: ConnectedAccounts = { profileId: num(s.profileId) ?? 0, accounts, notConnected, platforms, text };
   put(out, 'username', str(s.username));
   return out;
 }
@@ -108,54 +104,51 @@ function campaignRefFrom(s: Json, text: string): CampaignRef {
 }
 
 export function postResultFrom(s: Json, text: string, idempotencyKey: string): PostResult {
-  const result: PostResult = {
+  return {
     ...campaignRefFrom(s, text),
+    nextFreeSlot: bool(s.nextFreeSlot) ?? false,
     idempotentReplay: bool(s.idempotentReplay) ?? false,
     idempotencyKey,
     platforms: objects(s.platforms).map(platformResultFrom),
   };
-  put(result, 'nextFreeSlot', bool(s.nextFreeSlot));
-  return result;
 }
 
 export function draftResultFrom(s: Json, text: string): DraftResult {
-  const result: DraftResult = campaignRefFrom(s, text);
-  if (Array.isArray(s.platforms)) result.platforms = strings(s.platforms);
-  put(result, 'dashboardUrl', str(s.dashboardUrl));
-  return result;
+  return { ...campaignRefFrom(s, text), platforms: strings(s.platforms), dashboardUrl: str(s.dashboardUrl) ?? '' };
 }
 
 export const cancelResultFrom = campaignRefFrom;
 
 export function rescheduleResultFrom(s: Json, text: string): RescheduleResult {
-  const result: RescheduleResult = campaignRefFrom(s, text);
-  put(result, 'nextFreeSlot', bool(s.nextFreeSlot));
-  return result;
+  return { ...campaignRefFrom(s, text), scheduledAt: str(s.scheduledAt) ?? '', nextFreeSlot: bool(s.nextFreeSlot) ?? false };
 }
 
 export function campaignListFrom(s: Json, text: string): CampaignList {
   const campaigns = objects(s.campaigns).map((c): CampaignSummary => {
     const summary: CampaignSummary = {
       id: num(c.id) ?? 0,
-      title: str(c.title) ?? '',
-      status: str(c.status) ?? '',
+      status: str(c.status) ?? 'unknown',
       platforms: strings(c.platforms),
       createdAt: str(c.createdAt) ?? '',
       posts: objects(c.posts).map((p) => {
-        const post: CampaignPostSummary = { platform: str(p.platform) ?? '', status: str(p.status) ?? '' };
-        put(post, 'postId', num(p.postId));
+        const post: CampaignPostSummary = { platform: str(p.platform) ?? 'unknown', postId: num(p.postId) ?? 0, status: str(p.status) ?? 'unknown' };
         put(post, 'url', str(p.url));
         return post;
       }),
     };
+    put(summary, 'title', str(c.title));
     put(summary, 'scheduledAt', str(c.scheduledAt));
     return summary;
   });
-  const list: CampaignList = { campaigns, hasMore: bool(s.hasMore) ?? false, nextSkip: num(s.nextSkip) ?? null, text };
-  put(list, 'total', num(s.total));
-  put(list, 'skip', num(s.skip));
-  put(list, 'profileId', num(s.profileId));
-  return list;
+  return {
+    profileId: num(s.profileId) ?? 0,
+    total: num(s.total) ?? 0,
+    skip: num(s.skip) ?? 0,
+    hasMore: bool(s.hasMore) ?? false,
+    nextSkip: num(s.nextSkip) ?? null,
+    campaigns,
+    text,
+  };
 }
 
 function metricsFrom(m: Json): PostMetrics {
@@ -173,32 +166,31 @@ function metricsFrom(m: Json): PostMetrics {
 export function campaignDetailsFrom(s: Json, text: string): CampaignDetails {
   const details: CampaignDetails = {
     campaignId: num(s.campaignId) ?? 0,
-    title: str(s.title) ?? '',
-    status: str(s.status) ?? '',
+    status: str(s.status) ?? 'unknown',
+    createdAt: str(s.createdAt) ?? '',
     posts: objects(s.posts).map((p) => {
-      const post: CampaignPostDetails = { platform: str(p.platform) ?? '' };
-      put(post, 'postId', num(p.postId));
-      put(post, 'status', str(p.status));
+      const post: CampaignPostDetails = { platform: str(p.platform) ?? 'unknown', postId: num(p.postId) ?? 0, status: str(p.status) ?? 'unknown' };
       put(post, 'url', str(p.url));
       put(post, 'error', str(p.error));
       if (isObject(p.metrics)) post.metrics = metricsFrom(p.metrics);
       return post;
     }),
+    totalLikes: num(s.totalLikes) ?? 0,
+    totalComments: num(s.totalComments) ?? 0,
     text,
   };
-  put(details, 'createdAt', str(s.createdAt));
+  put(details, 'title', str(s.title));
   put(details, 'scheduledAt', str(s.scheduledAt));
   put(details, 'content', str(s.content));
-  put(details, 'totalLikes', num(s.totalLikes));
-  put(details, 'totalComments', num(s.totalComments));
   return details;
 }
 
 export function analyticsFrom(s: Json, text: string): SocialAnalytics {
   const posts = objects(s.posts).map((p): AnalyticsPost => {
     const post: AnalyticsPost = {
-      platform: str(p.platform) ?? '',
+      platform: str(p.platform) ?? 'unknown',
       postId: num(p.postId) ?? 0,
+      publishedAt: str(p.publishedAt) ?? '',
       likes: num(p.likes) ?? 0,
       comments: num(p.comments) ?? 0,
       reposts: num(p.reposts) ?? 0,
@@ -206,24 +198,19 @@ export function analyticsFrom(s: Json, text: string): SocialAnalytics {
       impressions: num(p.impressions) ?? 0,
     };
     put(post, 'url', str(p.url));
-    put(post, 'publishedAt', str(p.publishedAt));
     put(post, 'metricsUpdatedAt', str(p.metricsUpdatedAt));
     return post;
   });
-  const out: SocialAnalytics = { posts, text };
-  put(out, 'profileId', num(s.profileId));
-  put(out, 'days', num(s.days));
+  const out: SocialAnalytics = { profileId: num(s.profileId) ?? 0, days: num(s.days) ?? 0, posts, coverage: str(s.coverage) ?? '', text };
   put(out, 'platform', str(s.platform));
-  put(out, 'coverage', str(s.coverage));
   return out;
 }
 
 export function brandBriefFrom(s: Json, text: string): BrandBrief {
-  const brief: BrandBrief = { text };
-  put(brief, 'profileId', num(s.profileId));
-  put(brief, 'hasBrandVoice', bool(s.hasBrandVoice));
-  if (isObject(s.fields))
-    brief.fields = Object.fromEntries(Object.entries(s.fields).filter((e): e is [string, string] => typeof e[1] === 'string'));
+  const fields = isObject(s.fields)
+    ? Object.fromEntries(Object.entries(s.fields).filter((e): e is [string, string] => typeof e[1] === 'string'))
+    : {};
+  const brief: BrandBrief = { profileId: num(s.profileId) ?? 0, hasBrandVoice: bool(s.hasBrandVoice) ?? false, fields, text };
   put(brief, 'setupUrl', str(s.setupUrl));
   return brief;
 }

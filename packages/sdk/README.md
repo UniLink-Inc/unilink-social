@@ -4,7 +4,7 @@ TypeScript SDK for [UniLink Social Planner](https://unil.ink/?utm_source=npm&utm
 publish, schedule and draft posts on Facebook, Instagram, X (Twitter), LinkedIn, Telegram, Pinterest, Threads,
 Discord, YouTube, TikTok, Bluesky, WordPress and Slack.
 
-No runtime dependencies. Node 20+ (22+ recommended; it uses the global `fetch`), ESM.
+No runtime dependencies. Node 20+ (22+ recommended; it uses the global `fetch`), ESM. The SDK requires UniLink API with structured results (December 2026 or later).
 
 ```sh
 npm install @unilink/social
@@ -52,7 +52,7 @@ repeat, so an app can say why nothing happens for a while.
 
 | Method | Tool on the server | Returns |
 |---|---|---|
-| `account()` | get_account_info | email, `plan` (the numeric plan id as a string, `"1"` = Free), profiles |
+| `account()` | get_account_info | email, `planId`, `planName`, profiles |
 | `accounts(profileId?)` | smm_list_connected_accounts | connected accounts per network |
 | `publish({ content, platforms, mediaUrls?, title?, platformOptions?, idempotencyKey?, profileId? })` | publish_to_social | `PostResult` |
 | `schedule({ …same, scheduleAt` or `nextFreeSlot: true })` | schedule_social_post | `PostResult` |
@@ -71,8 +71,8 @@ repeat, so an app can say why nothing happens for a while.
 - `platformOptions`: `tiktok: { privacyLevel }` (required when TikTok is a target), `youtube: { title, privacy }`,
   `instagram: { videoType, format }` (`format: 'story'` needs exactly one media), `pinterest: { title, link }`.
 - Every result keeps the server's own text in `text`.
-- From the next UniLink release the server also sends MCP `structuredContent`; the SDK then reads it (more fields, such
-  as the full `content`; campaign values as codes like `completed`), else the text as today. `types.ts` marks each.
+- Every other field comes from the result's MCP `structuredContent`, typed in `types.ts`. The SDK requires UniLink
+  API with structured results (December 2026 or later); an older server's answer throws `UNSUPPORTED_SERVER`.
 - `publish` and `schedule` send an `idempotencyKey` (generated when you do not pass one). Calling again with the same
   key returns the first result with `idempotentReplay: true` instead of posting twice. When the answer is lost
   (network failure, timeout, HTTP 502, 504 or 524), the SDK repeats the call with the same key by itself. A `BUSY`
@@ -87,7 +87,8 @@ Every failure is a `UniLinkError` with `code`, `message` and `retryable`, plus `
 server gives them. There is a subclass per code: `InvalidArgumentError`, `NotFoundError`, `NotConnectedError`,
 `SocialPlanRequiredError` (`field`: posts, accounts or queue), `PaidPlanRequiredError`, `LimitReachedError`,
 `BusyError`, `RateLimitedError`, `UnavailableError`, `InternalError`, and `AuthenticationError` (codes `UNAUTHORIZED`,
-`FORBIDDEN`, `MISSING_SCOPE`).
+`FORBIDDEN`, `MISSING_SCOPE`). `UNSUPPORTED_SERVER` means the tool answered without a structured result: the UniLink
+API is older than this SDK needs.
 
 `BUSY`, `RATE_LIMITED` and `UNAVAILABLE` are retried up to `maxRetries` times with backoff, waiting the server's
 `retryAfterSeconds` when it gives one, and never more than `maxRetryWaitMs` in total; HTTP 429 and 503 are retried

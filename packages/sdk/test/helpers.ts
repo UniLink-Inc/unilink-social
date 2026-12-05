@@ -28,10 +28,10 @@ export function mockFetch(...replies: Reply[]) {
 export const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
 
-/** A tools/call result as POST /mcp sends it: one text block. */
+/** A tools/call result with one text block and no structuredContent (a UniLink API older than this SDK needs). */
 export const toolText = (text: string, id = 1) => json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }] } });
 
-/** A tools/call result of a server with structured results (MCP 2025-06-18): the text block plus structuredContent. */
+/** A tools/call result as POST /mcp sends it (MCP 2025-06-18): the text block plus structuredContent. */
 export const toolStructured = (text: string, structuredContent: Record<string, unknown>, id = 1) =>
   json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], structuredContent } });
 
@@ -46,6 +46,15 @@ export const toolError = (body: Record<string, unknown>, id = 1) =>
 /** Server text uses CRLF line ends. */
 export const crlf = (...lines: string[]) => lines.join('\r\n') + '\r\n';
 
-export const ACCOUNT_TEXT = crlf('Account: owner@example.org', 'Plan: 1', '', 'Profiles (2):', '  - [ID: 42] @maria — Maria Studio', '  - [ID: 43] @second — Untitled');
+/** get_account_info's structuredContent: an account with two profiles. */
+export const ACCOUNT = {
+  email: 'owner@example.org',
+  planId: 1,
+  planName: 'Free',
+  profiles: [
+    { id: 42, username: 'maria', name: 'Maria Studio' },
+    { id: 43, username: 'second', name: 'Untitled' },
+  ],
+};
 
 export const headerOf = (call: Call, name: string): string | null => new Headers(call.init.headers).get(name);

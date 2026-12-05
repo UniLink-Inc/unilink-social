@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { UniLinkError, UniLinkSocial, type UniLinkSocialOptions } from '@unilink/social';
 import { configPath, parseCli, run, UsageError, type CliDeps, type SocialClient } from '../src/cli.js';
-import { ACCOUNT_TEXT, crlf, headerOf, json, mockFetch, toolText } from '../../sdk/test/helpers.js';
+import { ACCOUNT, headerOf, json, mockFetch, toolStructured, toolText } from '../../sdk/test/helpers.js';
 
 const POST_RESULT = {
   campaignId: 901,
@@ -16,7 +16,7 @@ const POST_RESULT = {
 /** A fake client whose methods resolve to `POST_RESULT`-like values, plus captured deps output. */
 function harness(env: Record<string, string | undefined> = { UNILINK_API_KEY: 'ulk_env' }, config = {}) {
   const fake = {
-    account: vi.fn(async () => ({ email: 'owner@example.org', plan: '1', profiles: [{ id: 42, username: 'maria', name: 'Maria' }], text: 'Account: owner@example.org' })),
+    account: vi.fn(async () => ({ email: 'owner@example.org', planId: 1, profiles: [{ id: 42, username: 'maria', name: 'Maria' }], text: 'Account: owner@example.org' })),
     accounts: vi.fn(async () => ({ accounts: [], notConnected: [], text: 'accounts' })),
     publish: vi.fn(async () => POST_RESULT),
     schedule: vi.fn(async () => ({ ...POST_RESULT, status: 'scheduled' })),
@@ -221,9 +221,15 @@ describe('login', () => {
 describe('wiring with the real SDK (mocked fetch)', () => {
   it('post --media ./file uploads to the media route, then publishes with the returned URL', async () => {
     const { fetch, calls } = mockFetch(
-      toolText(ACCOUNT_TEXT),
+      toolStructured('Account: owner@example.org', ACCOUNT),
       json({ url: 'https://cdn.unilink.us/u/pic.jpg', type: 'image', bytes: 3, contentType: 'image/jpeg' }),
-      toolText(crlf('Post sent.', 'campaignId=5 status=published idempotentReplay=false', 'instagram: PUBLISHED postId=9 url=https://instagram.com/p/x')),
+      toolStructured('Post sent.', {
+        campaignId: 5,
+        status: 'published',
+        nextFreeSlot: false,
+        idempotentReplay: false,
+        platforms: [{ platform: 'instagram', status: 'PUBLISHED', postId: 9, url: 'https://instagram.com/p/x' }],
+      }),
     );
     const h = harness();
     const deps = { ...h.deps, createClient: (o: UniLinkSocialOptions) => new UniLinkSocial({ ...o, fetch }) };
@@ -238,6 +244,16 @@ describe('wiring with the real SDK (mocked fetch)', () => {
       arguments: { profileId: 42, content: 'Pic', platforms: ['instagram'], mediaUrls: ['https://cdn.unilink.us/u/pic.jpg'] },
     });
     expect(JSON.parse(h.out[0] ?? '')).toMatchObject({ campaignId: 5, status: 'published' });
+  });
+
+  it('reports a UniLink API without structured results as UNSUPPORTED_SERVER', async () => {
+    const { fetch } = mockFetch(toolText('Account: owner@example.org'), toolText('Account: owner@example.org'));
+    const h = harness();
+    const deps = { ...h.deps, createClient: (o: UniLinkSocialOptions) => new UniLinkSocial({ ...o, fetch }) };
+    expect(await run(['whoami'], deps)).toBe(1);
+    expect(h.err[0]).toMatch(/^Error \[UNSUPPORTED_SERVER\]: .*requires UniLink API with structured results \(December 2026 or later\)/);
+    expect(await run(['whoami', '--json'], deps)).toBe(1);
+    expect(JSON.parse(h.out[0] ?? '')).toMatchObject({ error: { code: 'UNSUPPORTED_SERVER' } });
   });
 });
 

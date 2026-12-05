@@ -2,8 +2,8 @@
 // (UnilinkApp/Mcp/McpSocialOutput.cs): required fields always there, optional ones only when they have a value. The text of
 // each reply says something else on purpose, so the assertions prove the values come from structuredContent.
 import { describe, expect, it, vi } from 'vitest';
-import { UniLinkSocial } from '../src/index.js';
-import { crlf, json, mockFetch, toolStructured } from './helpers.js';
+import { UniLinkError, UniLinkSocial } from '../src/index.js';
+import { crlf, json, mockFetch, toolStructured, toolText } from './helpers.js';
 
 function client(fetch: typeof globalThis.fetch) {
   return new UniLinkSocial({ apiKey: 'ulk_test', fetch, profileId: 42, sleep: vi.fn(async () => {}) });
@@ -28,7 +28,6 @@ describe('structured results', () => {
     );
     expect(await social.account()).toEqual({
       email: 'owner@example.org',
-      plan: '4',
       planId: 4,
       planName: 'Business',
       profiles: [
@@ -185,6 +184,7 @@ describe('structured results', () => {
           ],
         },
         { id: 4, status: 'scheduled', platforms: ['bluesky'], createdAt: '2026-02-28T09:00:00Z', scheduledAt: '2031-05-06T13:00:00Z', posts: [] },
+        { id: 3, status: 'publishing', platforms: ['unknown'], createdAt: '2026-02-27T09:00:00Z', posts: [{ platform: 'unknown', postId: 60, status: 'unknown' }] },
       ],
     });
     expect(await social.listPosts({ take: 2 })).toEqual({
@@ -205,7 +205,8 @@ describe('structured results', () => {
             { platform: 'linkedin', postId: 71, status: 'needs_action' },
           ],
         },
-        { id: 4, title: '', status: 'scheduled', platforms: ['bluesky'], createdAt: '2026-02-28T09:00:00Z', scheduledAt: '2031-05-06T13:00:00Z', posts: [] },
+        { id: 4, status: 'scheduled', platforms: ['bluesky'], createdAt: '2026-02-28T09:00:00Z', scheduledAt: '2031-05-06T13:00:00Z', posts: [] },
+        { id: 3, status: 'publishing', platforms: ['unknown'], createdAt: '2026-02-27T09:00:00Z', posts: [{ platform: 'unknown', postId: 60, status: 'unknown' }] },
       ],
       text: 'text answer',
     });
@@ -409,25 +410,24 @@ describe('structured results from a newer server', () => {
   });
 });
 
-describe('text fallback', () => {
-  const TRAILER = crlf('Sent.', '', 'campaignId=901 status=published idempotentReplay=false', 'twitter: PUBLISHED postId=7001');
-
+describe('a UniLink API without structured results', () => {
   it.each([
     ['absent', undefined],
     ['null', null],
     ['an array', [1, 2]],
     ['a string', 'campaignId=5'],
-  ])('reads the text when structuredContent is %s', async (_label, structuredContent) => {
-    const result = { content: [{ type: 'text', text: TRAILER }], ...(structuredContent === undefined ? {} : { structuredContent }) };
+  ])('throws UNSUPPORTED_SERVER when structuredContent is %s', async (_label, structuredContent) => {
+    const result = { content: [{ type: 'text', text: 'campaignId=901 status=published' }], ...(structuredContent === undefined ? {} : { structuredContent }) };
     const { fetch } = mockFetch(json({ jsonrpc: '2.0', id: 1, result }));
-    const post = await client(fetch).publish({ content: 'x', platforms: ['x'], idempotencyKey: 'k' });
-    expect(post).toEqual({
-      campaignId: 901,
-      status: 'published',
-      idempotentReplay: false,
-      idempotencyKey: 'k',
-      platforms: [{ platform: 'twitter', status: 'PUBLISHED', postId: 7001 }],
-      text: TRAILER,
-    });
+    const error = await client(fetch).publish({ content: 'x', platforms: ['x'], idempotencyKey: 'k' }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(UniLinkError);
+    expect(error).toMatchObject({ code: 'UNSUPPORTED_SERVER', tool: 'publish_to_social', retryable: false });
+    expect((error as Error).message).toMatch(/requires UniLink API with structured results \(December 2026 or later\)/);
+  });
+
+  it('does not repeat the call', async () => {
+    const { fetch, calls } = mockFetch(toolText('Campaigns: none'));
+    await expect(client(fetch).listPosts()).rejects.toMatchObject({ code: 'UNSUPPORTED_SERVER' });
+    expect(calls).toHaveLength(1);
   });
 });
