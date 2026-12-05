@@ -1,5 +1,9 @@
 import type { IAuthenticateGeneric, ICredentialTestRequest, ICredentialType, INodeProperties } from 'n8n-workflow';
 
+/** n8n expression: the Base URL when it is https (or http on localhost), else an address that cannot resolve. */
+const CREDENTIAL_TEST_BASE_URL =
+  "={{ /^(https:\\/\\/|http:\\/\\/(localhost|127\\.0\\.0\\.1|\\[::1\\])(:\\d+)?(\\/|$))/.test($credentials.baseUrl) ? $credentials.baseUrl : 'https://base-url-must-use-https.invalid' }}";
+
 export class UniLinkApi implements ICredentialType {
   name = 'uniLinkApi';
 
@@ -23,7 +27,8 @@ export class UniLinkApi implements ICredentialType {
       name: 'baseUrl',
       type: 'string',
       default: 'https://unilink.us',
-      description: 'Leave as is unless UniLink support gave you another address',
+      description:
+        'Leave as is unless UniLink support gave you another address. Must start with https:// (http:// only for localhost): the API key is sent with every request, so plain http would expose it. The node refuses any other address, and the credential test sends nothing to it.',
     },
   ];
 
@@ -37,7 +42,9 @@ export class UniLinkApi implements ICredentialType {
 
   test: ICredentialTestRequest = {
     request: {
-      baseURL: '={{$credentials.baseUrl}}',
+      // The same https rule as the node: a non-https address is swapped for a host that cannot resolve, so the
+      // test fails without sending the key in clear text.
+      baseURL: CREDENTIAL_TEST_BASE_URL,
       url: '/mcp',
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-06-18' },

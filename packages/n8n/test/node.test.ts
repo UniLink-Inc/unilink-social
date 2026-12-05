@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { IExecuteFunctions, ILoadOptionsFunctions } from 'n8n-workflow';
+import { UniLinkApi } from '../credentials/UniLinkApi.credentials.js';
 import { checkBaseUrl, idempotencyKey, parseResult, toUtcIso, UniLink } from '../nodes/UniLink/UniLink.node.js';
 
 const reply = (text: string, isError = false) => ({
@@ -185,5 +186,22 @@ describe('n8n node, fix round 1', () => {
 
   it('can be used as an AI agent tool', () => {
     expect(new UniLink().description.usableAsTool).toBe(true);
+  });
+});
+
+describe('credential test request', () => {
+  /** Evaluates the n8n expression `={{ … }}` the way n8n would, for one Base URL. */
+  const resolve = (baseUrl: string) => {
+    const expression = String(new UniLinkApi().test.request.baseURL);
+    const body = expression.replace(/^=\{\{/, '').replace(/\}\}$/, '');
+    return new Function('$credentials', `return (${body});`)({ baseUrl }) as string;
+  };
+
+  it.each(['https://unilink.us', 'https://unilink.us/', 'http://localhost:5000', 'http://127.0.0.1', 'http://[::1]:3000/'])('tests %s as given', (url) => {
+    expect(resolve(url)).toBe(url);
+  });
+
+  it.each(['http://unilink.us', 'http://localhost.evil.org', 'http://127.0.0.1.evil.org', 'ftp://unilink.us'])('never sends the key to %s', (url) => {
+    expect(resolve(url)).toBe('https://base-url-must-use-https.invalid');
   });
 });

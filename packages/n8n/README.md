@@ -7,7 +7,8 @@ YouTube, TikTok, Bluesky, WordPress and Slack from a workflow.
 
 ## Install
 
-In self-hosted n8n: **Settings → Community Nodes → Install**, then enter `n8n-nodes-unilink`.
+In self-hosted n8n: **Settings → Community Nodes → Install**, then enter `n8n-nodes-unilink`. n8n itself needs
+Node 20 or newer; 22 or newer is recommended.
 
 ## Credentials
 
@@ -27,11 +28,15 @@ profiles, with the scopes profile:read, social:read and social:write. n8n tests 
 The Profile and Platforms lists load from your account; Platforms shows only the networks connected to the chosen
 profile. Each post gets an idempotency key built from the n8n instance, workflow, execution, run (each Loop Over
 Items batch is a new run) and item, so the node's own **Retry On Fail** repeats a post without posting it twice.
+For posts with media, turn on **Retry On Fail** with **Wait Between Tries** of at least 30 seconds (30000 ms): a
+publish that downloads large media can outlast the connection while the post is still going out, and a repeat
+too soon only gets `BUSY`.
 Retrying a whole execution from the executions list starts a new execution with new keys, so check the post list
 first.
 
 Schedule At is read in the workflow's time zone (Workflow settings), unless the value carries an offset. The node is
-also usable as a tool by the AI Agent node.
+also usable as a tool by the AI Agent node; for a community node n8n requires the environment variable
+`N8N_COMMUNITY_PACKAGES_ALLOW_TOOL_USAGE=true` for that.
 
 Output: the server's text in `text`, plus `campaignId`, `status`, `scheduledAt`, and one entry per network in
 `platforms` (`status`, `postId`, `url`, `error`). List adds `pagination`.

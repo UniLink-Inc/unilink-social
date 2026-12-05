@@ -7,7 +7,7 @@ connected.
 
 | Package | What it is |
 |---|---|
-| [`@unilink/social`](packages/sdk) | TypeScript SDK. No runtime dependencies, Node 20+ |
+| [`@unilink/social`](packages/sdk) | TypeScript SDK. No runtime dependencies, Node 20+ (22+ recommended) |
 | [`@unilink/social-mcp`](packages/mcp) | MCP server for Claude Desktop, Cursor and other MCP clients |
 | [`@unilink/social-cli`](packages/cli) | `unilink` command-line tool |
 | [`n8n-nodes-unilink`](packages/n8n) | n8n community node |
@@ -75,6 +75,8 @@ Clients that support remote MCP servers over HTTP can skip the package and conne
   }
 }
 ```
+
+All packages need Node 20 or newer; Node 22 or newer is recommended (Node 20 reached end of life in April 2026).
 
 **n8n** (self-hosted): in n8n open **Settings → Community Nodes → Install**, enter `n8n-nodes-unilink`, then add a **UniLink API**
 credential with your key.
