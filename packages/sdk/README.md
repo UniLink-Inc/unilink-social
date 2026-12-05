@@ -4,7 +4,7 @@ TypeScript SDK for [UniLink Social Planner](https://unil.ink/?utm_source=npm&utm
 publish, schedule and draft posts on Facebook, Instagram, X (Twitter), LinkedIn, Telegram, Pinterest, Threads,
 Discord, YouTube, TikTok, Bluesky, WordPress and Slack.
 
-No runtime dependencies. Node 18+ (it uses the global `fetch`), ESM.
+No runtime dependencies. Node 20+ (it uses the global `fetch`), ESM.
 
 ```sh
 npm install @unilink/social
@@ -42,11 +42,14 @@ await social.cancel(draft.campaignId);
 
 ## API
 
-`new UniLinkSocial({ apiKey, baseUrl?, profileId?, maxRetries? = 3, timeoutMs? = 240000, fetch?, userAgent? })`
+`new UniLinkSocial({ apiKey, baseUrl?, profileId?, maxRetries? = 3, maxRetryWaitMs? = 60000, timeoutMs? = 120000, onRetry?, fetch?, userAgent? })`
+
+`baseUrl` must be https (http only for localhost). `onRetry({ attempt, delayMs, error })` is called before each
+repeat, so an app can say why nothing happens for a while.
 
 | Method | Tool on the server | Returns |
 |---|---|---|
-| `account()` | get_account_info | email, plan, profiles |
+| `account()` | get_account_info | email, `plan` (the numeric plan id as a string, `"1"` = Free), profiles |
 | `accounts(profileId?)` | smm_list_connected_accounts | connected accounts per network |
 | `publish({ content, platforms, mediaUrls?, title?, platformOptions?, idempotencyKey?, profileId? })` | publish_to_social | `PostResult` |
 | `schedule({ …same, scheduleAt` or `nextFreeSlot: true })` | schedule_social_post | `PostResult` |
@@ -57,7 +60,7 @@ await social.cancel(draft.campaignId);
 | `reschedule({ campaignId, scheduleAt` or `nextFreeSlot: true, profileId? })` | reschedule_social_post | `CampaignRef` |
 | `analytics({ days?, platform?, take?, profileId? })` | get_social_analytics | `SocialAnalytics` (needs the account key, see below) |
 | `brandBrief(profileId?)` | get_brand_brief | `{ text }` (needs the account key) |
-| `uploadMedia({ data, filename, contentType?, profileId? })` | `POST /api/profiles/{id}/social-planner/media` | `{ url, type, bytes, contentType }`; **requires UniLink API ≥ next release** |
+| `uploadMedia({ data, filename, contentType?, profileId? })` | `POST /api/profiles/{id}/social-planner/media` | `{ url, type, bytes, contentType }`; the route ships with the next UniLink Core release |
 | `listTools()`, `callTool(name, args)`, `request(method, params)` | any | raw access to the MCP endpoint |
 
 - `profileId` defaults to the one given to the constructor, then to your first profile.
@@ -66,7 +69,10 @@ await social.cancel(draft.campaignId);
   `instagram: { videoType, format }` (`format: 'story'` needs exactly one media), `pinterest: { title, link }`.
 - Every result keeps the server's own text in `text`.
 - `publish` and `schedule` send an `idempotencyKey` (generated when you do not pass one). Calling again with the same
-  key returns the first result with `idempotentReplay: true` instead of posting twice.
+  key returns the first result with `idempotentReplay: true` instead of posting twice. When the answer is lost
+  (network failure, timeout, HTTP 502, 504 or 524), the SDK repeats the call with the same key by itself.
+- `uploadMedia`: the server takes one upload per account at a time, 10 a minute and 100 a day. Upload files one after
+  another; a 429 is waited out within `maxRetryWaitMs`, else thrown as `RateLimitedError` with `retryAfterSeconds`.
 
 ## Errors
 
@@ -77,8 +83,9 @@ server gives them. There is a subclass per code: `InvalidArgumentError`, `NotFou
 `FORBIDDEN`, `MISSING_SCOPE`).
 
 `BUSY`, `RATE_LIMITED` and `UNAVAILABLE` are retried up to `maxRetries` times with backoff, waiting the server's
-`retryAfterSeconds` when it gives one; HTTP 429 and 503 are retried the same way. `LIMIT_REACHED` (5 posts a minute,
-50 a day through the API) is not retried.
+`retryAfterSeconds` when it gives one, and never more than `maxRetryWaitMs` in total; HTTP 429 and 503 are retried
+the same way. `LIMIT_REACHED` (5 posts a minute, 50 a day through the API) is not retried. An error thrown for a
+publish or schedule call carries its `idempotencyKey`.
 
 `analytics()` and `brandBrief()` cannot be called with a scoped key. They need the account API key from **Account
 settings → API key**. Pressing *Generate* there replaces your previous account key.

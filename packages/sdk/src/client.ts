@@ -38,24 +38,42 @@ export const SDK_VERSION = '0.1.0';
 
 /** Tool errors the SDK repeats by itself: the call did not run, or did nothing, and the server marks them retryable. */
 const RETRYABLE_TOOL_CODES = new Set(['BUSY', 'RATE_LIMITED', 'UNAVAILABLE']);
-/** HTTP answers that mean the request was not processed. */
-const RETRYABLE_HTTP = new Set([429, 503]);
+/**
+ * HTTP answers where nobody can tell whether the call ran: a bad gateway, a gateway timeout, and Cloudflare's 524 (the
+ * origin took longer than ~100 s). A post call that carries an idempotency key is repeated after them with the same
+ * key; the server then answers with the first call's result (idempotentReplay) or BUSY while it is still running.
+ */
+const AMBIGUOUS_HTTP = new Set([502, 504, 524]);
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9_-]{1,64}$/;
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+export interface RetryInfo {
+  /** 1 for the first repeat. */
+  attempt: number;
+  /** How long the SDK waits before it. */
+  delayMs: number;
+  /** The failure being repeated. */
+  error: UniLinkError;
+}
 
 export interface UniLinkSocialOptions {
   /** A UniLink API key, sent as the X-API-Key header. */
   apiKey: string;
-  /** Default https://unilink.us. */
+  /** Default https://unilink.us. Must be https, except for localhost. */
   baseUrl?: string;
   /** The profile methods use when the call names none. Default: the account's first profile. */
   profileId?: number;
-  /** Default: the global fetch (Node 18+). */
+  /** Default: the global fetch. */
   fetch?: typeof fetch;
-  /** How many times a retryable failure (BUSY, RATE_LIMITED, UNAVAILABLE, HTTP 429/503) is repeated. Default 3. */
+  /** How many times a retryable failure is repeated. Default 3. */
   maxRetries?: number;
-  /** Per-request timeout. Default 240 000 ms (a publish downloads the media before it answers). */
+  /** The most the SDK waits in total between repeats of one call; a longer wait throws instead. Default 60 000 ms. */
+  maxRetryWaitMs?: number;
+  /** Per-request timeout. Default 120 000 ms (UniLink's proxy ends a request after about 100 s). */
   timeoutMs?: number;
   userAgent?: string;
+  /** Called before each repeat, e.g. to tell a person why nothing happens for a while. */
+  onRetry?: (info: RetryInfo) => void;
   /** Replaces the wait between retries (tests). */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -67,10 +85,27 @@ interface JsonRpcErrorBody {
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** A new idempotency key: a UUID where the runtime has one, else time + randomness. */
+/** A new idempotency key (a UUID). */
 export function newIdempotencyKey(): string {
-  const uuid = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto?.randomUUID?.();
-  return uuid ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  return crypto.randomUUID();
+}
+
+/** The base URL without a trailing slash; throws unless it is https, or http on localhost. The API key travels in a header. */
+export function checkBaseUrl(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new InvalidArgumentError({ code: 'INVALID_ARGUMENT', field: 'baseUrl', message: `baseUrl is not a URL: ${raw}` });
+  }
+  const local = LOCAL_HOSTS.has(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local))
+    throw new InvalidArgumentError({
+      code: 'INVALID_ARGUMENT',
+      field: 'baseUrl',
+      message: `baseUrl must use https (http only for localhost), so the API key is not sent in clear text: ${raw}`,
+    });
+  return raw.replace(/\/+$/, '');
 }
 
 /** Platform names as the server takes them: lower case, `x` → `twitter`, no repeats. */
@@ -103,8 +138,10 @@ export class UniLinkSocial {
   readonly #apiKey: string;
   readonly #fetch: typeof fetch;
   readonly #maxRetries: number;
+  readonly #maxRetryWaitMs: number;
   readonly #timeoutMs: number;
   readonly #userAgent: string;
+  readonly #onRetry?: (info: RetryInfo) => void;
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #profileId?: number;
   #defaultProfile?: Promise<number>;
@@ -113,13 +150,15 @@ export class UniLinkSocial {
   constructor(options: UniLinkSocialOptions) {
     if (!options?.apiKey) throw new Error('UniLinkSocial: apiKey is required (create one in the UniLink Dashboard).');
     this.#apiKey = options.apiKey;
-    this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
+    this.baseUrl = checkBaseUrl(options.baseUrl ?? DEFAULT_BASE_URL);
     const f = options.fetch ?? globalThis.fetch;
-    if (!f) throw new Error('UniLinkSocial: no fetch available; use Node 18+ or pass options.fetch.');
+    if (!f) throw new Error('UniLinkSocial: no fetch available; use Node 20+ or pass options.fetch.');
     this.#fetch = f;
     this.#maxRetries = Math.max(0, options.maxRetries ?? 3);
-    this.#timeoutMs = options.timeoutMs ?? 240_000;
+    this.#maxRetryWaitMs = Math.max(0, options.maxRetryWaitMs ?? 60_000);
+    this.#timeoutMs = options.timeoutMs ?? 120_000;
     this.#userAgent = options.userAgent ?? `unilink-social-sdk/${SDK_VERSION}`;
+    this.#onRetry = options.onRetry;
     this.#sleep = options.sleep ?? defaultSleep;
     this.#profileId = options.profileId;
   }
@@ -128,11 +167,45 @@ export class UniLinkSocial {
 
   /**
    * One JSON-RPC request to POST /mcp; returns its `result`. Throws a UniLinkError on an HTTP failure or a JSON-RPC
-   * error. A tool error is a result (isError: true), not an exception, at this level.
+   * error. A tool error is a result (isError: true), not an exception, at this level. HTTP 429 and 503 (the request
+   * was not processed) are repeated first.
    */
   async request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
+    return this.#withRetries(() => this.#requestOnce<T>(method, params), notProcessed);
+  }
+
+  /** The tools this API key may call, as the server lists them (names, descriptions, input schemas). */
+  async listTools(): Promise<{ tools: Array<{ name: string; description?: string; inputSchema?: unknown; [k: string]: unknown }> }> {
+    return this.request('tools/list', {});
+  }
+
+  /**
+   * Calls a tool and returns its result. A tool error is thrown as a typed UniLinkError. BUSY, RATE_LIMITED,
+   * UNAVAILABLE and HTTP 429/503 are repeated first (waiting retryAfterSeconds when the server gives it). When `args`
+   * carry an idempotencyKey, a lost answer (network failure, timeout, HTTP 502/504/524) is repeated too, with the same
+   * key, and any error thrown for the call carries the key in `error.idempotencyKey`.
+   */
+  async callTool(name: string, args: Record<string, unknown> = {}): Promise<ToolResult> {
+    const key = typeof args.idempotencyKey === 'string' ? args.idempotencyKey : undefined;
+    const canRetry = (e: UniLinkError) =>
+      notProcessed(e) ||
+      (e.retryable && RETRYABLE_TOOL_CODES.has(e.code)) ||
+      (key !== undefined && (e.code === 'NETWORK_ERROR' || (e.code === 'HTTP_ERROR' && AMBIGUOUS_HTTP.has(e.status ?? 0))));
+    try {
+      return await this.#withRetries(async () => {
+        const result = await this.#requestOnce<ToolResult>('tools/call', { name, arguments: args });
+        if (result?.isError) throw toolError(name, result);
+        return result;
+      }, canRetry);
+    } catch (error) {
+      if (key !== undefined && error instanceof UniLinkError) error.idempotencyKey = key;
+      throw error;
+    }
+  }
+
+  async #requestOnce<T>(method: string, params?: Record<string, unknown>): Promise<T> {
     const body = JSON.stringify({ jsonrpc: '2.0', id: this.#nextId++, method, ...(params ? { params } : {}) });
-    const res = await this.#send(`${this.baseUrl}/mcp`, {
+    const res = await this.#fetchOnce(`${this.baseUrl}/mcp`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -147,52 +220,39 @@ export class UniLinkSocial {
     if (res.status === 401 || res.status === 403) throw authError(res.status, payload);
     if (payload && typeof payload.error === 'object' && payload.error !== null)
       throw jsonRpcError(payload.error as JsonRpcErrorBody, res.status);
-    if (!res.ok)
-      throw new UniLinkError({ code: 'HTTP_ERROR', status: res.status, message: `UniLink answered HTTP ${res.status}.` });
+    if (!res.ok) throw httpError(res, `UniLink answered HTTP ${res.status}.`);
     if (payload && 'result' in payload) return payload.result as T;
     throw new UniLinkError({ code: 'PROTOCOL_ERROR', status: res.status, message: 'UniLink sent an answer this SDK cannot read.' });
   }
 
-  /** The tools this API key may call, as the server lists them (names, descriptions, input schemas). */
-  async listTools(): Promise<{ tools: Array<{ name: string; description?: string; inputSchema?: unknown; [k: string]: unknown }> }> {
-    return this.request('tools/list', {});
-  }
-
-  /**
-   * Calls a tool and returns its result. A tool error is thrown as a typed UniLinkError; BUSY, RATE_LIMITED and
-   * UNAVAILABLE are repeated first (up to maxRetries, waiting retryAfterSeconds when the server gives it).
-   */
-  async callTool(name: string, args: Record<string, unknown> = {}): Promise<ToolResult> {
-    for (let attempt = 0; ; attempt++) {
-      const result = await this.request<ToolResult>('tools/call', { name, arguments: args });
-      if (!result?.isError) return result;
-      const error = toolError(name, result);
-      if (error.retryable && RETRYABLE_TOOL_CODES.has(error.code) && attempt < this.#maxRetries) {
-        await this.#sleep(backoff(attempt, error.retryAfterSeconds));
-        continue;
-      }
-      throw error;
+  async #fetchOnce(url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await this.#fetch(url, { ...init, signal: AbortSignal.timeout(this.#timeoutMs) });
+    } catch (cause) {
+      const timedOut = (cause as Error)?.name === 'TimeoutError';
+      throw new UniLinkError({
+        code: 'NETWORK_ERROR',
+        message: timedOut
+          ? `UniLink did not answer within ${this.#timeoutMs} ms.`
+          : `Could not reach UniLink: ${(cause as Error)?.message ?? cause}`,
+      });
     }
   }
 
-  async #send(url: string, init: RequestInit): Promise<Response> {
+  /** Runs `run`, repeating it while `canRetry` allows, up to maxRetries times and maxRetryWaitMs of waiting in total. */
+  async #withRetries<T>(run: () => Promise<T>, canRetry: (error: UniLinkError) => boolean): Promise<T> {
+    let waited = 0;
     for (let attempt = 0; ; attempt++) {
-      let res: Response;
       try {
-        res = await this.#fetch(url, { ...init, signal: AbortSignal.timeout(this.#timeoutMs) });
-      } catch (cause) {
-        const timedOut = (cause as Error)?.name === 'TimeoutError';
-        throw new UniLinkError({
-          code: 'NETWORK_ERROR',
-          message: timedOut ? `UniLink did not answer within ${this.#timeoutMs} ms.` : `Could not reach UniLink: ${(cause as Error)?.message ?? cause}`,
-        });
+        return await run();
+      } catch (error) {
+        if (!(error instanceof UniLinkError) || attempt >= this.#maxRetries || !canRetry(error)) throw error;
+        const delayMs = backoff(attempt, error.retryAfterSeconds);
+        if (waited + delayMs > this.#maxRetryWaitMs) throw error;
+        waited += delayMs;
+        this.#onRetry?.({ attempt: attempt + 1, delayMs, error });
+        await this.#sleep(delayMs);
       }
-      if (RETRYABLE_HTTP.has(res.status) && attempt < this.#maxRetries) {
-        const retryAfter = Number(res.headers.get('retry-after'));
-        await this.#sleep(backoff(attempt, Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined));
-        continue;
-      }
-      return res;
     }
   }
 
@@ -304,7 +364,9 @@ export class UniLinkSocial {
   /**
    * Uploads an image or video and returns its public URL, to pass in mediaUrls.
    * POST /api/profiles/{profileId}/social-planner/media (multipart field `file`); needs the social:write scope.
-   * Requires a UniLink API release that has this route; older servers answer 404.
+   * The server takes one upload per account at a time (10 a minute, 100 a day), so upload files one after another.
+   * A 429 is waited out within maxRetryWaitMs, else thrown as RateLimitedError with retryAfterSeconds.
+   * The route ships with the next UniLink Core release; a server without it answers 404.
    */
   async uploadMedia(input: UploadMediaInput): Promise<UploadedMedia> {
     const profileId = await this.#profile(input.profileId);
@@ -312,28 +374,33 @@ export class UniLinkSocial {
       input.data instanceof Blob && (input.data.type || !input.contentType)
         ? input.data
         : new Blob([input.data as BlobPart], { type: input.contentType ?? 'application/octet-stream' });
-    const form = new FormData();
-    form.append('file', blob, input.filename);
-    const res = await this.#send(`${this.baseUrl}/api/profiles/${encodeURIComponent(String(profileId))}/social-planner/media`, {
-      method: 'POST',
-      headers: { 'X-API-Key': this.#apiKey, Accept: 'application/json', 'User-Agent': this.#userAgent },
-      body: form,
-    });
-    const payload = (await readJson(res)) as Record<string, unknown> | undefined;
-    if (res.status === 401 || res.status === 403) throw authError(res.status, payload);
-    if (!res.ok) {
-      const message = (payload?.message ?? payload?.Message) as string | undefined;
-      throw createError({
-        code: res.status === 404 ? 'NOT_FOUND' : res.status === 400 || res.status === 415 ? 'INVALID_ARGUMENT' : 'HTTP_ERROR',
-        status: res.status,
-        message:
-          message ??
-          (res.status === 404
-            ? 'Media upload is not available: the profile was not found, or this UniLink API does not have the upload route yet.'
-            : `Upload failed: HTTP ${res.status}.`),
+    const url = `${this.baseUrl}/api/profiles/${encodeURIComponent(String(profileId))}/social-planner/media`;
+    return this.#withRetries(async () => {
+      const form = new FormData();
+      form.append('file', blob, input.filename);
+      const res = await this.#fetchOnce(url, {
+        method: 'POST',
+        headers: { 'X-API-Key': this.#apiKey, Accept: 'application/json', 'User-Agent': this.#userAgent },
+        body: form,
       });
-    }
-    return payload as unknown as UploadedMedia;
+      const payload = (await readJson(res)) as Record<string, unknown> | undefined;
+      if (res.status === 401 || res.status === 403) throw authError(res.status, payload);
+      if (!res.ok) {
+        const message = (payload?.message ?? payload?.Message) as string | undefined;
+        if (res.status === 404 || res.status === 400 || res.status === 415)
+          throw createError({
+            code: res.status === 404 ? 'NOT_FOUND' : 'INVALID_ARGUMENT',
+            status: res.status,
+            message:
+              message ??
+              (res.status === 404
+                ? 'Media upload is not available: the profile was not found, or this UniLink API does not have the upload route yet.'
+                : `Upload failed: HTTP ${res.status}.`),
+          });
+        throw httpError(res, message ?? `Upload failed: HTTP ${res.status}.`);
+      }
+      return payload as unknown as UploadedMedia;
+    }, notProcessed);
   }
 
   async #postArgs(input: PostInput): Promise<Record<string, unknown>> {
@@ -396,8 +463,28 @@ function campaignRef(text: string): CampaignRef {
 }
 
 function backoff(attempt: number, retryAfterSeconds?: number): number {
-  if (retryAfterSeconds !== undefined && retryAfterSeconds > 0) return Math.min(retryAfterSeconds * 1000, 60_000);
+  if (retryAfterSeconds !== undefined && retryAfterSeconds > 0) return retryAfterSeconds * 1000;
   return Math.min(1000 * 2 ** attempt, 30_000);
+}
+
+/** HTTP 429 and 503: the server refused the request before running it, so repeating it is always safe. */
+function notProcessed(error: UniLinkError): boolean {
+  return error.status !== undefined && (error.status === 429 || error.status === 503) && error.retryable;
+}
+
+/** A non-OK HTTP answer: 429 → RateLimitedError, 503 → UnavailableError (both retryable, with Retry-After), else HTTP_ERROR. */
+function httpError(res: Response, message: string): UniLinkError {
+  const retryAfter = Number(res.headers.get('retry-after'));
+  const retryAfterSeconds = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined;
+  if (res.status === 429 || res.status === 503)
+    return createError({
+      code: res.status === 429 ? 'RATE_LIMITED' : 'UNAVAILABLE',
+      status: res.status,
+      retryable: true,
+      retryAfterSeconds,
+      message,
+    });
+  return new UniLinkError({ code: 'HTTP_ERROR', status: res.status, message });
 }
 
 async function readJson(res: Response): Promise<unknown> {

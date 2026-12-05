@@ -129,6 +129,7 @@ export interface Profile {
 
 export interface AccountInfo {
   email?: string;
+  /** The account's numeric plan id as the server prints it ("1" is Free); not a plan name. */
   plan?: string;
   profiles: Profile[];
   text: string;

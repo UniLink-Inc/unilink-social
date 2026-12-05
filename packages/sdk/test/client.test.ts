@@ -8,6 +8,7 @@ import {
   RateLimitedError,
   SocialPlanRequiredError,
   UniLinkSocial,
+  checkBaseUrl,
 } from '../src/index.js';
 import { ACCOUNT_TEXT, crlf, headerOf, json, mockFetch, toolError, toolText } from './helpers.js';
 
@@ -431,5 +432,151 @@ describe('uploadMedia', () => {
       code: 'NOT_FOUND',
       status: 404,
     });
+  });
+});
+
+describe('lost answers on post calls', () => {
+  const gateway = (status: number) => new Response('<html>error</html>', { status, headers: { 'Content-Type': 'text/html' } });
+
+  it.each([502, 504, 524])('repeats a publish after HTTP %i with the same idempotencyKey', async (status) => {
+    const { fetch, calls } = mockFetch(gateway(status), toolText(PUBLISH_TEXT.replace('idempotentReplay=false', 'idempotentReplay=true')));
+    const { social } = client(fetch, { profileId: 1 });
+    const result = await social.publish({ content: 'a', platforms: ['x'], idempotencyKey: 'key-1' });
+    expect(calls).toHaveLength(2);
+    expect(calls.map((c) => c.rpc!.params!.arguments!.idempotencyKey)).toEqual(['key-1', 'key-1']);
+    expect(result).toMatchObject({ campaignId: 901, idempotentReplay: true, idempotencyKey: 'key-1' });
+  });
+
+  it('repeats a schedule after a network failure, then BUSY, with the same key', async () => {
+    const { fetch, calls } = mockFetch(
+      () => {
+        throw new TypeError('fetch failed');
+      },
+      toolError({ errorCode: 'BUSY', message: 'still running', retryable: true, retryAfterSeconds: 2 }),
+      toolText(crlf('Scheduled.', 'campaignId=5 status=scheduled scheduledAt=2030-01-01T10:00:00Z idempotentReplay=true')),
+    );
+    const onRetry = vi.fn();
+    const { social, sleep } = client(fetch, { profileId: 1, onRetry });
+    const result = await social.schedule({ content: 'a', platforms: ['x'], nextFreeSlot: true });
+    const keys = calls.map((c) => c.rpc!.params!.arguments!.idempotencyKey);
+    expect(keys).toHaveLength(3);
+    expect(new Set(keys).size).toBe(1);
+    expect(result.idempotencyKey).toBe(keys[0]);
+    expect(sleep.mock.calls.map((c) => c[0])).toEqual([1000, 2000]);
+    expect(onRetry.mock.calls.map((c) => c[0].error.code)).toEqual(['NETWORK_ERROR', 'BUSY']);
+  });
+
+  it('puts the idempotencyKey on the error when it gives up', async () => {
+    const { fetch } = mockFetch(gateway(524), gateway(524));
+    const { social } = client(fetch, { profileId: 1, maxRetries: 1 });
+    await expect(social.publish({ content: 'a', platforms: ['x'], idempotencyKey: 'key-2' })).rejects.toMatchObject({
+      code: 'HTTP_ERROR',
+      status: 524,
+      idempotencyKey: 'key-2',
+    });
+  });
+
+  it('puts the key on a non-retryable tool error too', async () => {
+    const { fetch } = mockFetch(toolError({ errorCode: 'NOT_CONNECTED', message: 'Connect X first.', retryable: false }));
+    const { social } = client(fetch, { profileId: 1 });
+    await expect(social.publish({ content: 'a', platforms: ['x'], idempotencyKey: 'key-3' })).rejects.toMatchObject({
+      code: 'NOT_CONNECTED',
+      idempotencyKey: 'key-3',
+    });
+  });
+
+  it('does not repeat a call without an idempotencyKey after a lost answer', async () => {
+    const { fetch, calls } = mockFetch(gateway(524));
+    const { social } = client(fetch, { profileId: 1 });
+    await expect(social.callTool('list_smm_campaigns', { profileId: 1 })).rejects.toMatchObject({ code: 'HTTP_ERROR', status: 524 });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('stops waiting once maxRetryWaitMs would be exceeded', async () => {
+    const { fetch, calls } = mockFetch(
+      toolError({ errorCode: 'BUSY', message: 'busy', retryable: true, retryAfterSeconds: 40 }),
+      toolError({ errorCode: 'BUSY', message: 'busy', retryable: true, retryAfterSeconds: 40 }),
+    );
+    const { social, sleep } = client(fetch, { profileId: 1 });
+    await expect(social.cancel(3)).rejects.toBeInstanceOf(BusyError);
+    expect(calls).toHaveLength(2);
+    expect(sleep.mock.calls.map((c) => c[0])).toEqual([40_000]);
+  });
+});
+
+describe('base URL', () => {
+  it.each(['https://unilink.us', 'https://unilink.us/', 'http://localhost:5000', 'http://127.0.0.1:8080', 'http://[::1]:3000'])(
+    'accepts %s',
+    (url) => {
+      expect(checkBaseUrl(url)).toBe(url.replace(/\/$/, ''));
+    },
+  );
+
+  it.each(['http://unilink.us', 'http://localhost.evil.org', 'ftp://unilink.us', 'unilink.us'])('refuses %s', (url) => {
+    expect(() => checkBaseUrl(url)).toThrow(InvalidArgumentError);
+    expect(() => new UniLinkSocial({ apiKey: 'k', baseUrl: url })).toThrow(/baseUrl/);
+  });
+});
+
+describe('uploadMedia limits', () => {
+  it('waits out a 429 with Retry-After, then uploads', async () => {
+    const uploaded = { url: 'https://cdn.unilink.us/m/a.jpg', type: 'image', bytes: 1, contentType: 'image/jpeg' };
+    const { fetch, calls } = mockFetch(json({ message: 'Another upload is in progress.' }, 429, { 'Retry-After': '5' }), json(uploaded));
+    const { social, sleep } = client(fetch, { profileId: 42 });
+    expect(await social.uploadMedia({ data: new Uint8Array([1]), filename: 'a.jpg' })).toEqual(uploaded);
+    expect(calls).toHaveLength(2);
+    expect(sleep).toHaveBeenCalledWith(5000);
+  });
+
+  it('throws RateLimitedError with retryAfterSeconds when the wait is too long (daily cap)', async () => {
+    const { fetch, calls } = mockFetch(json({ message: 'Daily upload limit reached.' }, 429, { 'Retry-After': '36000' }));
+    const { social } = client(fetch, { profileId: 42 });
+    await expect(social.uploadMedia({ data: new Uint8Array([1]), filename: 'a.jpg' })).rejects.toMatchObject({
+      code: 'RATE_LIMITED',
+      retryAfterSeconds: 36000,
+      message: 'Daily upload limit reached.',
+    });
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe('campaign details anchoring', () => {
+  it('ignores a "Platform Results:" line inside the content', async () => {
+    const text = crlf(
+      'Campaign #31 — "Tricky"',
+      'Status: Draft',
+      'Created: 2026-11-30 08:00',
+      'Content: Line one',
+      'Platform Results:',
+      '  Fake:',
+      '    Post ID: 1',
+      '',
+      'No platform posts recorded for this campaign yet.',
+    );
+    const { fetch } = mockFetch(toolText(text));
+    const { social } = client(fetch, { profileId: 42 });
+    expect(await social.getPost(31)).toMatchObject({ campaignId: 31, status: 'Draft', posts: [] });
+  });
+
+  it('reads the posts after the real header when the content contains one', async () => {
+    const text = crlf(
+      'Campaign #32 — "Tricky"',
+      'Status: Completed',
+      'Created: 2026-11-30 08:00',
+      'Content: Platform Results:',
+      'Status: fake',
+      '',
+      'Platform Results:',
+      '  Bluesky:',
+      '    Post ID: 9',
+      '    Status: Published',
+      '',
+      'Total engagement: 0 likes, 0 comments',
+    );
+    const { fetch } = mockFetch(toolText(text));
+    const { social } = client(fetch, { profileId: 42 });
+    const details = await social.getPost(32);
+    expect(details.status).toBe('Completed');
+    expect(details.posts).toEqual([{ platform: 'Bluesky', postId: 9, status: 'Published' }]);
   });
 });

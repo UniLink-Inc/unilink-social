@@ -181,21 +181,31 @@ export function parseCampaignList(text: string): CampaignList {
   return list;
 }
 
+/**
+ * get_campaign_details: header lines up to `Content:` (the content may span lines), then, when the campaign has posts,
+ * an exact `Platform Results:` line, the posts, and a closing `Total engagement:` line. The content is the user's text,
+ * so the posts are read only after the last exact `Platform Results:` line and only when that closing line is there.
+ */
 export function parseCampaignDetails(text: string): CampaignDetails {
   const details: CampaignDetails = { campaignId: 0, title: '', status: '', posts: [], text };
-  let inPosts = false;
-  let post: CampaignPostDetails | undefined;
-  for (const line of lines(text)) {
+  const all = lines(text);
+  for (const line of all) {
     let m: RegExpMatchArray | null;
-    if (!inPosts) {
-      if ((m = line.match(/^Campaign #(\d+) — "(.*)"$/))) {
-        details.campaignId = Number(m[1]);
-        details.title = m[2] ?? '';
-      } else if (!details.status && (m = line.match(/^Status: (.*)$/))) details.status = m[1] ?? '';
-      else if (!details.scheduledAt && (m = line.match(/^Scheduled: (.*)$/))) details.scheduledAt = m[1];
-      else if (line.startsWith('Platform Results:')) inPosts = true;
-      continue;
-    }
+    if (line.startsWith('Content:')) break;
+    if ((m = line.match(/^Campaign #(\d+) — "(.*)"$/))) {
+      details.campaignId = Number(m[1]);
+      details.title = m[2] ?? '';
+    } else if ((m = line.match(/^Status: (.*)$/))) details.status = m[1] ?? '';
+    else if ((m = line.match(/^Scheduled: (.*)$/))) details.scheduledAt = m[1];
+  }
+
+  const lastLine = [...all].reverse().find((l) => l.trim() !== '') ?? '';
+  const start = all.lastIndexOf('Platform Results:');
+  if (start < 0 || !lastLine.startsWith('Total engagement:')) return details;
+
+  let post: CampaignPostDetails | undefined;
+  for (const line of all.slice(start + 1)) {
+    let m: RegExpMatchArray | null;
     if ((m = line.match(/^ {2}([^ :][^:]*):$/))) {
       post = { platform: m[1] ?? '' };
       details.posts.push(post);

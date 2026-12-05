@@ -35,6 +35,8 @@ export interface UniLinkErrorInit {
   rpcCode?: number;
   /** The tool that was called, when there was one. */
   tool?: string;
+  /** The idempotency key the failed publish or schedule call carried; call again with it and it cannot post twice. */
+  idempotencyKey?: string;
 }
 
 export class UniLinkError extends Error {
@@ -45,6 +47,8 @@ export class UniLinkError extends Error {
   readonly status?: number;
   readonly rpcCode?: number;
   readonly tool?: string;
+  /** Set on a failed publish or schedule: repeat the call with this key to get its result without posting twice. */
+  idempotencyKey?: string;
 
   constructor(init: UniLinkErrorInit) {
     super(init.message);
@@ -56,6 +60,7 @@ export class UniLinkError extends Error {
     this.status = init.status;
     this.rpcCode = init.rpcCode;
     this.tool = init.tool;
+    this.idempotencyKey = init.idempotencyKey;
   }
 }
 
