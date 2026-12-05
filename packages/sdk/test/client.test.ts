@@ -452,7 +452,7 @@ describe('lost answers on post calls', () => {
       () => {
         throw new TypeError('fetch failed');
       },
-      toolError({ errorCode: 'BUSY', message: 'still running', retryable: true, retryAfterSeconds: 2 }),
+      toolError({ errorCode: 'BUSY', message: 'still running', retryable: true, retryAfterSeconds: null }),
       toolText(crlf('Scheduled.', 'campaignId=5 status=scheduled scheduledAt=2030-01-01T10:00:00Z idempotentReplay=true')),
     );
     const onRetry = vi.fn();
@@ -462,7 +462,7 @@ describe('lost answers on post calls', () => {
     expect(keys).toHaveLength(3);
     expect(new Set(keys).size).toBe(1);
     expect(result.idempotencyKey).toBe(keys[0]);
-    expect(sleep.mock.calls.map((c) => c[0])).toEqual([1000, 2000]);
+    expect(sleep.mock.calls.map((c) => c[0])).toEqual([1000, 15_000]);
     expect(onRetry.mock.calls.map((c) => c[0].error.code)).toEqual(['NETWORK_ERROR', 'BUSY']);
   });
 
@@ -578,5 +578,37 @@ describe('campaign details anchoring', () => {
     const details = await social.getPost(32);
     expect(details.status).toBe('Completed');
     expect(details.posts).toEqual([{ platform: 'Bluesky', postId: 9, status: 'Published' }]);
+  });
+});
+
+describe('BUSY after a lost answer', () => {
+  const lost = () => new Response('', { status: 524 });
+  const busy = () => toolError({ errorCode: 'BUSY', message: 'still running', retryable: true, retryAfterSeconds: null });
+
+  it('keeps asking every 15 s while the first call runs, past maxRetries, until the replay comes', async () => {
+    const { fetch, calls } = mockFetch(lost(), busy(), busy(), busy(), toolText(PUBLISH_TEXT.replace('idempotentReplay=false', 'idempotentReplay=true')));
+    const { social, sleep } = client(fetch, { profileId: 1 });
+    const result = await social.publish({ content: 'a', platforms: ['x'], idempotencyKey: 'k-busy' });
+    expect(calls).toHaveLength(5);
+    expect(sleep.mock.calls.map((c) => c[0])).toEqual([1000, 15_000, 15_000, 15_000]);
+    expect(result.idempotentReplay).toBe(true);
+  });
+
+  it('gives up with the key once maxRetryWaitMs is used up', async () => {
+    const { fetch, calls } = mockFetch(lost(), busy(), busy(), busy(), busy());
+    const { social, sleep } = client(fetch, { profileId: 1 });
+    await expect(social.publish({ content: 'a', platforms: ['x'], idempotencyKey: 'k-busy' })).rejects.toMatchObject({
+      code: 'BUSY',
+      idempotencyKey: 'k-busy',
+    });
+    expect(calls).toHaveLength(5);
+    expect(sleep.mock.calls.map((c) => c[0])).toEqual([1000, 15_000, 15_000, 15_000]);
+  });
+
+  it('keeps the short backoff for BUSY when no answer was lost', async () => {
+    const { fetch } = mockFetch(busy(), busy(), busy(), busy());
+    const { social, sleep } = client(fetch, { profileId: 1 });
+    await expect(social.publish({ content: 'a', platforms: ['x'], idempotencyKey: 'k' })).rejects.toBeInstanceOf(BusyError);
+    expect(sleep.mock.calls.map((c) => c[0])).toEqual([1000, 2000, 4000]);
   });
 });

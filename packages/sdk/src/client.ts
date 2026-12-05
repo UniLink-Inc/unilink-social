@@ -44,6 +44,11 @@ const RETRYABLE_TOOL_CODES = new Set(['BUSY', 'RATE_LIMITED', 'UNAVAILABLE']);
  * key; the server then answers with the first call's result (idempotentReplay) or BUSY while it is still running.
  */
 const AMBIGUOUS_HTTP = new Set([502, 504, 524]);
+/**
+ * After a lost answer, BUSY means the first call is still running (the server sends no retryAfterSeconds then).
+ * A publish can run for minutes, so those repeats are spaced this far apart and limited only by maxRetryWaitMs.
+ */
+const BUSY_AFTER_LOST_MS = 15_000;
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9_-]{1,64}$/;
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
@@ -67,10 +72,15 @@ export interface UniLinkSocialOptions {
   fetch?: typeof fetch;
   /** How many times a retryable failure is repeated. Default 3. */
   maxRetries?: number;
-  /** The most the SDK waits in total between repeats of one call; a longer wait throws instead. Default 60 000 ms. */
+  /**
+   * The most the SDK sleeps in total between repeats of one call; a longer wait throws instead. Counts only the waits
+   * between attempts, not the time the requests themselves take. Default 60 000 ms.
+   */
   maxRetryWaitMs?: number;
   /** Per-request timeout. Default 120 000 ms (UniLink's proxy ends a request after about 100 s). */
   timeoutMs?: number;
+  /** Timeout of one uploadMedia request (a 50 MB video on a slow uplink takes minutes). Default 600 000 ms. */
+  uploadTimeoutMs?: number;
   userAgent?: string;
   /** Called before each repeat, e.g. to tell a person why nothing happens for a while. */
   onRetry?: (info: RetryInfo) => void;
@@ -140,6 +150,7 @@ export class UniLinkSocial {
   readonly #maxRetries: number;
   readonly #maxRetryWaitMs: number;
   readonly #timeoutMs: number;
+  readonly #uploadTimeoutMs: number;
   readonly #userAgent: string;
   readonly #onRetry?: (info: RetryInfo) => void;
   readonly #sleep: (ms: number) => Promise<void>;
@@ -157,6 +168,7 @@ export class UniLinkSocial {
     this.#maxRetries = Math.max(0, options.maxRetries ?? 3);
     this.#maxRetryWaitMs = Math.max(0, options.maxRetryWaitMs ?? 60_000);
     this.#timeoutMs = options.timeoutMs ?? 120_000;
+    this.#uploadTimeoutMs = options.uploadTimeoutMs ?? 600_000;
     this.#userAgent = options.userAgent ?? `unilink-social-sdk/${SDK_VERSION}`;
     this.#onRetry = options.onRetry;
     this.#sleep = options.sleep ?? defaultSleep;
@@ -171,7 +183,9 @@ export class UniLinkSocial {
    * was not processed) are repeated first.
    */
   async request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
-    return this.#withRetries(() => this.#requestOnce<T>(method, params), notProcessed);
+    return this.#withRetries(() => this.#requestOnce<T>(method, params), (e, attempt) =>
+      notProcessed(e) ? this.#backoff(attempt, e) : undefined,
+    );
   }
 
   /** The tools this API key may call, as the server lists them (names, descriptions, input schemas). */
@@ -183,20 +197,27 @@ export class UniLinkSocial {
    * Calls a tool and returns its result. A tool error is thrown as a typed UniLinkError. BUSY, RATE_LIMITED,
    * UNAVAILABLE and HTTP 429/503 are repeated first (waiting retryAfterSeconds when the server gives it). When `args`
    * carry an idempotencyKey, a lost answer (network failure, timeout, HTTP 502/504/524) is repeated too, with the same
-   * key, and any error thrown for the call carries the key in `error.idempotencyKey`.
+   * key, and any error thrown for the call carries the key in `error.idempotencyKey`. A BUSY after a lost answer means
+   * the first call is still running; it is repeated every 15 s until maxRetryWaitMs is used up.
    */
   async callTool(name: string, args: Record<string, unknown> = {}): Promise<ToolResult> {
     const key = typeof args.idempotencyKey === 'string' ? args.idempotencyKey : undefined;
-    const canRetry = (e: UniLinkError) =>
-      notProcessed(e) ||
-      (e.retryable && RETRYABLE_TOOL_CODES.has(e.code)) ||
-      (key !== undefined && (e.code === 'NETWORK_ERROR' || (e.code === 'HTTP_ERROR' && AMBIGUOUS_HTTP.has(e.status ?? 0))));
+    let lost = false;
+    const next = (e: UniLinkError, attempt: number): number | undefined => {
+      if (key !== undefined && (e.code === 'NETWORK_ERROR' || (e.code === 'HTTP_ERROR' && AMBIGUOUS_HTTP.has(e.status ?? 0)))) {
+        lost = true;
+        return this.#backoff(attempt, e);
+      }
+      if (lost && e.code === 'BUSY' && e.retryable) return Math.max(BUSY_AFTER_LOST_MS, (e.retryAfterSeconds ?? 0) * 1000);
+      if (notProcessed(e) || (e.retryable && RETRYABLE_TOOL_CODES.has(e.code))) return this.#backoff(attempt, e);
+      return undefined;
+    };
     try {
       return await this.#withRetries(async () => {
         const result = await this.#requestOnce<ToolResult>('tools/call', { name, arguments: args });
         if (result?.isError) throw toolError(name, result);
         return result;
-      }, canRetry);
+      }, next);
     } catch (error) {
       if (key !== undefined && error instanceof UniLinkError) error.idempotencyKey = key;
       throw error;
@@ -225,30 +246,38 @@ export class UniLinkSocial {
     throw new UniLinkError({ code: 'PROTOCOL_ERROR', status: res.status, message: 'UniLink sent an answer this SDK cannot read.' });
   }
 
-  async #fetchOnce(url: string, init: RequestInit): Promise<Response> {
+  async #fetchOnce(url: string, init: RequestInit, timeoutMs = this.#timeoutMs): Promise<Response> {
     try {
-      return await this.#fetch(url, { ...init, signal: AbortSignal.timeout(this.#timeoutMs) });
+      return await this.#fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     } catch (cause) {
       const timedOut = (cause as Error)?.name === 'TimeoutError';
       throw new UniLinkError({
         code: 'NETWORK_ERROR',
         message: timedOut
-          ? `UniLink did not answer within ${this.#timeoutMs} ms.`
+          ? `UniLink did not answer within ${timeoutMs} ms.`
           : `Could not reach UniLink: ${(cause as Error)?.message ?? cause}`,
       });
     }
   }
 
-  /** Runs `run`, repeating it while `canRetry` allows, up to maxRetries times and maxRetryWaitMs of waiting in total. */
-  async #withRetries<T>(run: () => Promise<T>, canRetry: (error: UniLinkError) => boolean): Promise<T> {
+  /** The standard wait before repeat number `attempt + 1`, or undefined once maxRetries repeats are used. */
+  #backoff(attempt: number, error: UniLinkError): number | undefined {
+    return attempt < this.#maxRetries ? backoff(attempt, error.retryAfterSeconds) : undefined;
+  }
+
+  /**
+   * Runs `run`; after a failure, `next` gives the wait before the next attempt (undefined: throw). The waits add up
+   * to at most maxRetryWaitMs.
+   */
+  async #withRetries<T>(run: () => Promise<T>, next: (error: UniLinkError, attempt: number) => number | undefined): Promise<T> {
     let waited = 0;
     for (let attempt = 0; ; attempt++) {
       try {
         return await run();
       } catch (error) {
-        if (!(error instanceof UniLinkError) || attempt >= this.#maxRetries || !canRetry(error)) throw error;
-        const delayMs = backoff(attempt, error.retryAfterSeconds);
-        if (waited + delayMs > this.#maxRetryWaitMs) throw error;
+        if (!(error instanceof UniLinkError)) throw error;
+        const delayMs = next(error, attempt);
+        if (delayMs === undefined || waited + delayMs > this.#maxRetryWaitMs) throw error;
         waited += delayMs;
         this.#onRetry?.({ attempt: attempt + 1, delayMs, error });
         await this.#sleep(delayMs);
@@ -378,11 +407,15 @@ export class UniLinkSocial {
     return this.#withRetries(async () => {
       const form = new FormData();
       form.append('file', blob, input.filename);
-      const res = await this.#fetchOnce(url, {
-        method: 'POST',
-        headers: { 'X-API-Key': this.#apiKey, Accept: 'application/json', 'User-Agent': this.#userAgent },
-        body: form,
-      });
+      const res = await this.#fetchOnce(
+        url,
+        {
+          method: 'POST',
+          headers: { 'X-API-Key': this.#apiKey, Accept: 'application/json', 'User-Agent': this.#userAgent },
+          body: form,
+        },
+        this.#uploadTimeoutMs,
+      );
       const payload = (await readJson(res)) as Record<string, unknown> | undefined;
       if (res.status === 401 || res.status === 403) throw authError(res.status, payload);
       if (!res.ok) {
@@ -400,7 +433,7 @@ export class UniLinkSocial {
         throw httpError(res, message ?? `Upload failed: HTTP ${res.status}.`);
       }
       return payload as unknown as UploadedMedia;
-    }, notProcessed);
+    }, (e, attempt) => (notProcessed(e) ? this.#backoff(attempt, e) : undefined));
   }
 
   async #postArgs(input: PostInput): Promise<Record<string, unknown>> {

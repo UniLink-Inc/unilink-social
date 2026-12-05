@@ -4,7 +4,7 @@ TypeScript SDK for [UniLink Social Planner](https://unil.ink/?utm_source=npm&utm
 publish, schedule and draft posts on Facebook, Instagram, X (Twitter), LinkedIn, Telegram, Pinterest, Threads,
 Discord, YouTube, TikTok, Bluesky, WordPress and Slack.
 
-No runtime dependencies. Node 20+ (it uses the global `fetch`), ESM.
+No runtime dependencies. Node 20+ (22+ recommended; it uses the global `fetch`), ESM.
 
 ```sh
 npm install @unilink/social
@@ -42,7 +42,10 @@ await social.cancel(draft.campaignId);
 
 ## API
 
-`new UniLinkSocial({ apiKey, baseUrl?, profileId?, maxRetries? = 3, maxRetryWaitMs? = 60000, timeoutMs? = 120000, onRetry?, fetch?, userAgent? })`
+`new UniLinkSocial({ apiKey, baseUrl?, profileId?, maxRetries? = 3, maxRetryWaitMs? = 60000, timeoutMs? = 120000, uploadTimeoutMs? = 600000, onRetry?, fetch?, userAgent? })`
+
+`maxRetryWaitMs` counts only the waits between attempts, not the time the requests take: a call that times out
+twice can take `2 × timeoutMs` plus the waits. `uploadTimeoutMs` is the timeout of one upload request.
 
 `baseUrl` must be https (http only for localhost). `onRetry({ attempt, delayMs, error })` is called before each
 repeat, so an app can say why nothing happens for a while.
@@ -70,7 +73,9 @@ repeat, so an app can say why nothing happens for a while.
 - Every result keeps the server's own text in `text`.
 - `publish` and `schedule` send an `idempotencyKey` (generated when you do not pass one). Calling again with the same
   key returns the first result with `idempotentReplay: true` instead of posting twice. When the answer is lost
-  (network failure, timeout, HTTP 502, 504 or 524), the SDK repeats the call with the same key by itself.
+  (network failure, timeout, HTTP 502, 504 or 524), the SDK repeats the call with the same key by itself. A `BUSY`
+  after that means the first call is still running: the SDK asks again every 15 seconds until `maxRetryWaitMs` is
+  used up, past `maxRetries`.
 - `uploadMedia`: the server takes one upload per account at a time, 10 a minute and 100 a day. Upload files one after
   another; a 429 is waited out within `maxRetryWaitMs`, else thrown as `RateLimitedError` with `retryAfterSeconds`.
 
