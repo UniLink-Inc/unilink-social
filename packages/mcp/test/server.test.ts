@@ -3,7 +3,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';
 import { UniLinkSocial } from '@unilink/social';
-import { createProxyServer } from '../src/server.js';
+import { ALLOWED_TOOLS, createProxyServer } from '../src/server.js';
 import { headerOf, json, mockFetch, toolError, toolText } from '../../sdk/test/helpers.js';
 
 async function connect(fetch: typeof globalThis.fetch) {
@@ -93,5 +93,61 @@ describe('MCP proxy', () => {
       message: 'The API key is invalid or revoked.',
       retryable: false,
     });
+  });
+});
+
+describe('MCP proxy scope and failures', () => {
+  const textOf = (result: unknown) => JSON.parse((result as { content: Array<{ text: string }> }).content[0]!.text);
+  const offline = () => {
+    throw new TypeError('fetch failed');
+  };
+
+  it('lists only the Social Planner tools', async () => {
+    const all = {
+      tools: [
+        { name: 'publish_to_social', inputSchema: { type: 'object' } },
+        { name: 'delete_block', inputSchema: { type: 'object' } },
+        { name: 'list_smm_campaigns', inputSchema: { type: 'object' } },
+        { name: 'create_product', inputSchema: { type: 'object' } },
+      ],
+    };
+    const { fetch } = mockFetch(json({ jsonrpc: '2.0', id: 1, result: all }));
+    const client = await connect(fetch);
+    expect((await client.listTools()).tools.map((t) => t.name)).toEqual(['publish_to_social', 'list_smm_campaigns']);
+    expect(ALLOWED_TOOLS.size).toBe(11);
+  });
+
+  it('refuses a tool outside the allowlist without calling UniLink', async () => {
+    const { fetch, calls } = mockFetch();
+    const client = await connect(fetch);
+    const call = client.callTool({ name: 'delete_block', arguments: { blockId: 1 } });
+    await expect(call).rejects.toBeInstanceOf(McpError);
+    await expect(call).rejects.toMatchObject({ code: -32602 });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('says a post without an idempotencyKey may have gone out, and is not retryable', async () => {
+    const { fetch } = mockFetch(offline);
+    const client = await connect(fetch);
+    const body = textOf(await client.callTool({ name: 'publish_to_social', arguments: { content: 'Hi', platforms: ['x'] } }));
+    expect(body).toMatchObject({ success: false, errorCode: 'NETWORK_ERROR', retryable: false });
+    expect(body.message).toMatch(/may have gone out.*list_smm_campaigns/);
+  });
+
+  it('says a post with an idempotencyKey can be repeated with the same key', async () => {
+    const { fetch } = mockFetch(new Response('', { status: 524 }));
+    const client = await connect(fetch);
+    const body = textOf(
+      await client.callTool({ name: 'schedule_social_post', arguments: { content: 'Hi', platforms: ['x'], idempotencyKey: 'k-9' } }),
+    );
+    expect(body).toMatchObject({ success: false, errorCode: 'HTTP_ERROR', retryable: true });
+    expect(body.message).toContain('same idempotencyKey (k-9)');
+  });
+
+  it('marks a lost answer on a read tool retryable', async () => {
+    const { fetch } = mockFetch(offline);
+    const client = await connect(fetch);
+    const body = textOf(await client.callTool({ name: 'list_smm_campaigns', arguments: { profileId: 1 } }));
+    expect(body).toMatchObject({ errorCode: 'NETWORK_ERROR', retryable: true });
   });
 });

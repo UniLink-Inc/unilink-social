@@ -14,10 +14,17 @@ if (!apiKey) {
   process.exit(1);
 }
 
-const upstream = new UniLinkSocial({
-  apiKey,
-  ...(process.env.UNILINK_BASE_URL ? { baseUrl: process.env.UNILINK_BASE_URL } : {}),
-  userAgent: `unilink-social-mcp/${SERVER_VERSION}`,
-});
+let upstream: UniLinkSocial;
+try {
+  upstream = new UniLinkSocial({
+    apiKey,
+    ...(process.env.UNILINK_BASE_URL ? { baseUrl: process.env.UNILINK_BASE_URL } : {}),
+    userAgent: `unilink-social-mcp/${SERVER_VERSION}`,
+  });
+} catch (error) {
+  process.stderr.write(`unilink-social-mcp: ${(error as Error).message}
+`);
+  process.exit(1);
+}
 
 await createProxyServer(upstream).connect(new StdioServerTransport());
