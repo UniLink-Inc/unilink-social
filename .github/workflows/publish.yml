@@ -1,6 +1,14 @@
-# Publishes one package to npm with a provenance statement. Manual only: Actions > Publish > Run workflow.
+# Publishes one package to npm with a provenance statement. Manual only, from main: Actions > Publish > Run workflow.
 # Publish packages/sdk first: the MCP server and the CLI depend on @unilink/social at the same version.
-# npm auth: a Trusted Publisher for this workflow file (publish.yml) on each npm package, or an NPM_TOKEN secret.
+#
+# npm auth, one of:
+# - Trusted Publisher (preferred): on each npm package, add GitHub Actions with this repository, workflow file
+#   publish.yml and environment "npm". Give the "npm" environment required reviewers in the repository settings,
+#   so every publish waits for a maintainer's approval.
+# - An NPM_TOKEN secret stored in the "npm" environment (not at repository level).
+#
+# The check job runs the dev dependencies (tsc, vitest) and packs the tarball without an OIDC token. Only the
+# publish job may mint one, and it runs nothing from the repository: it publishes the packed tarball.
 name: Publish
 
 on:
@@ -18,21 +26,46 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  publish:
+  check:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: mkdir out && npm pack --workspace "$PACKAGE" --pack-destination out
+        env:
+          PACKAGE: ${{ inputs.package }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: package
+          path: out/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: check
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
+      # Trusted publishing needs npm 11.5.1 or newer.
       - run: npm install -g npm@11
-      - run: npm ci --ignore-scripts
-      - run: npm run check
-      - run: npm publish --provenance --access public --workspace "$PACKAGE"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: package
+          path: out
+      - run: npm publish out/*.tgz --provenance --access public
         env:
-          PACKAGE: ${{ inputs.package }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
