@@ -1,0 +1,38 @@
+# Publishes one package to npm with a provenance statement. Manual only: Actions > Publish > Run workflow.
+# Publish packages/sdk first: the MCP server and the CLI depend on @unilink/social at the same version.
+# npm auth: a Trusted Publisher for this workflow file (publish.yml) on each npm package, or an NPM_TOKEN secret.
+name: Publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Workspace to publish
+        required: true
+        type: choice
+        options:
+          - packages/sdk
+          - packages/mcp
+          - packages/cli
+          - packages/n8n
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@11
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm publish --provenance --access public --workspace "$PACKAGE"
+        env:
+          PACKAGE: ${{ inputs.package }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

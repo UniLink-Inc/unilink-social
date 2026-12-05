@@ -4,7 +4,7 @@ Thanks for helping. Issues and pull requests are welcome.
 
 ## Setup
 
-Node 18 or newer.
+Node 20 or newer.
 
 ```sh
 npm install
@@ -29,3 +29,9 @@ npm run build
 - Tests never touch the network: mock `fetch` (see `packages/sdk/test/helpers.ts`).
 - Never put an API key in a test, an example or an issue. A key goes in the `X-API-Key` header only, never in a URL.
 - Keep the SDK free of runtime dependencies.
+
+## Releasing
+
+Maintainers publish from GitHub Actions only (**Actions > Publish > Run workflow**), one package per run, with an npm
+provenance statement. Publish `packages/sdk` first: the MCP server and the CLI depend on `@unilink/social` at the same
+version.

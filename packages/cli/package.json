@@ -5,6 +5,14 @@
   "license": "MIT",
   "author": "UniLink",
   "homepage": "https://unil.ink/?utm_source=npm&utm_medium=oss&utm_campaign=unilink-social",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/UniLink-Inc/unilink-social.git",
+    "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/UniLink-Inc/unilink-social/issues"
+  },
   "keywords": [
     "unilink",
     "cli",
@@ -28,7 +36,8 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json"
@@ -37,6 +46,6 @@
     "@unilink/social": "0.1.0"
   },
   "engines": {
-    "node": ">=18.17"
+    "node": ">=20"
   }
 }

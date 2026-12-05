@@ -7,7 +7,7 @@ connected.
 
 | Package | What it is |
 |---|---|
-| [`@unilink/social`](packages/sdk) | TypeScript SDK. No runtime dependencies, Node 18+ |
+| [`@unilink/social`](packages/sdk) | TypeScript SDK. No runtime dependencies, Node 20+ |
 | [`@unilink/social-mcp`](packages/mcp) | MCP server for Claude Desktop, Cursor and other MCP clients |
 | [`@unilink/social-cli`](packages/cli) | `unilink` command-line tool |
 | [`n8n-nodes-unilink`](packages/n8n) | n8n community node |
@@ -44,7 +44,7 @@ console.log(post.status, post.platforms); // "published", one result per network
 
 ```sh
 npm install -g @unilink/social-cli
-unilink login
+unilink login            # asks for the key without showing it
 unilink post "Launch day!" --to x,linkedin,bluesky --next-slot
 ```
 
@@ -101,16 +101,21 @@ These are the numbers in UniLink as of December 2026. The current ones are on th
 ## Things to know
 
 - **Media goes in as links.** `mediaUrls` takes public `https` links (up to 10). Uploading a local file
-  (`uploadMedia` in the SDK, `--media ./file.jpg` in the CLI) **requires UniLink API ≥ next release**. Until that
-  release, the upload answers `NOT_FOUND`.
+  (`uploadMedia` in the SDK, `--media ./file.jpg` in the CLI) uses an upload route that ships with the next UniLink
+  Core release; until then it answers `NOT_FOUND`. The route takes one upload at a time per account, 10 a minute and
+  100 a day, so files go up one after another.
 - **Analytics needs the account key.** `get_social_analytics` (`social.analytics()`, `unilink analytics`) and
   `get_brand_brief` cannot be called with a scoped key. They work with the account API key from **Account settings →
   API key**. Pressing *Generate* there replaces your previous account key, so anything that still uses the old key
   stops working.
-- **A publish can take minutes**, because UniLink downloads your media before it answers. The SDK waits up to
-  4 minutes by default (`timeoutMs`).
-- **Retries are safe.** Every publish and schedule call carries an idempotency key (the SDK makes one if you do not
-  pass it), so a repeated call returns the first result instead of posting twice.
+- **A publish with large media can outlast the connection.** UniLink downloads your media before it answers, and
+  UniLink's proxy ends a request after about 100 seconds (HTTP 524), even though the post may still go out. The SDK
+  waits up to 2 minutes per request (`timeoutMs`).
+- **Repeating a post with the same idempotency key cannot post twice.** Every publish and schedule call carries one
+  (the SDK makes one if you do not pass it). When the answer is lost (network failure, timeout, HTTP 502, 504 or 524)
+  the SDK repeats the call with the same key, and the server answers with the first call's result
+  (`idempotentReplay: true`) or `BUSY` while it is still running. If it still fails, the error carries
+  `idempotencyKey`: check the post list, or call again with that key. A call with a new key is a new post.
 - **Each network has its own text and media limits** (X: 280 characters). A post that breaks one fails on that
   network only: the result lists a status per network, and the post's status is `partial`.
 

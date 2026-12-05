@@ -19,9 +19,9 @@
   "devDependencies": {
     "@types/node": "^20.19.0",
     "typescript": "~5.9.3",
-    "vitest": "~3.2.7"
+    "vitest": "~4.1.12"
   },
   "engines": {
-    "node": ">=18.17"
+    "node": ">=20"
   }
 }
