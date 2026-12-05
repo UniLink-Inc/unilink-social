@@ -55,6 +55,7 @@ const OPTIONS = {
   'next-slot': { type: 'boolean' },
   draft: { type: 'boolean' },
   title: { type: 'string' },
+  'idempotency-key': { type: 'string' },
   'tiktok-privacy': { type: 'string' },
   status: { type: 'string' },
   take: { type: 'string' },
@@ -72,17 +73,19 @@ export const HELP = `unilink ${CLI_VERSION}: publish and schedule social posts w
 Usage: unilink <command> [options]
 
 Commands
-  login [--key <key>]           Save your UniLink API key (asks for it when --key is left out)
+  login                         Save your UniLink API key (asks for it without echo; --key <key> also
+                                works but leaves the key in your shell history)
   whoami                        Your account, plan and profiles
   accounts                      Social accounts connected to the profile
   post "<text>" --to x,linkedin Publish now, or with --at / --next-slot schedule, or with --draft save a draft
       [--media <url|file>]...     Up to 10; a local file is uploaded first
-      [--at <ISO 8601> | --next-slot] [--draft] [--title <title>]
+      [--at <date> | --next-slot] [--draft] [--title <title>]
       [--tiktok-privacy public|friends|private]   Required when posting to TikTok
+      [--idempotency-key <key>]   Repeat a post whose answer was lost; it cannot post twice
   posts [--status scheduled|draft|published|failed] [--take n] [--skip n]
   post-info <campaignId>        One post with each network's status, link, error and metrics
   cancel <campaignId>           Cancel a scheduled post (it becomes a draft)
-  reschedule <campaignId> --at <ISO 8601> | --next-slot
+  reschedule <campaignId> --at <date> | --next-slot
   analytics [--days n] [--platform name]
 
 Global options
@@ -90,6 +93,13 @@ Global options
   --json           Machine-readable output
   -h, --help       This help
   -v, --version    Version
+
+Dates are ISO 8601. Without an offset (2026-03-01T10:00) the time is your computer's local
+time; add Z or +02:00 to say otherwise.
+
+Exit codes: 0 done, 1 error (or every network failed), 2 bad command line,
+3 partial (some networks took the post, some failed).
+With --json an error goes to stdout as {"error":{"code","message","idempotencyKey"}}.
 
 Networks: facebook, instagram, x (twitter), linkedin, telegram, pinterest, threads, discord,
 youtube, tiktok, bluesky, wordpress, slack.
@@ -148,17 +158,31 @@ export async function run(argv: string[], overrides: Partial<CliDeps> = {}): Pro
   try {
     return await dispatch(command, args, values, deps);
   } catch (error) {
-    if (error instanceof UsageError) {
-      deps.stderr(`${error.message}\nRun \`unilink --help\` for usage.`);
-      return 2;
+    const known = error instanceof UniLinkError;
+    const code = error instanceof UsageError ? 'USAGE' : known ? error.code : 'ERROR';
+    const message = (error as Error)?.message ?? String(error);
+    const idempotencyKey = known ? error.idempotencyKey : undefined;
+    if (values.json) {
+      deps.stdout(JSON.stringify({ error: { code, message, ...(idempotencyKey ? { idempotencyKey } : {}) } }, null, 2));
+    } else if (error instanceof UsageError) {
+      deps.stderr(`${message}\nRun \`unilink --help\` for usage.`);
+    } else if (known) {
+      deps.stderr(`Error [${code}]: ${message}${hint(error)}${keyHint(error)}`);
+    } else {
+      deps.stderr(`Error: ${message}`);
     }
-    if (error instanceof UniLinkError) {
-      deps.stderr(`Error [${error.code}]: ${error.message}${hint(error)}`);
-      return 1;
-    }
-    deps.stderr(`Error: ${(error as Error)?.message ?? error}`);
-    return 1;
+    return error instanceof UsageError ? 2 : 1;
   }
+}
+
+/** For a failed post: how to find out whether it went out, and how to repeat it safely. */
+function keyHint(error: UniLinkError): string {
+  if (!error.idempotencyKey) return '';
+  return (
+    `\nIdempotency key: ${error.idempotencyKey}` +
+    '\nCheck `unilink posts` before posting again, or repeat the same command with ' +
+    `--idempotency-key ${error.idempotencyKey}: it cannot post twice.`
+  );
 }
 
 function hint(error: UniLinkError): string {
@@ -246,7 +270,7 @@ async function login(values: CliValues, deps: CliDeps): Promise<number> {
   if (!key) throw new UsageError(`No key given. Create one in the UniLink Dashboard (Settings > Developer API). No account yet? ${SIGNUP_URL}`);
   const config = await deps.loadConfig();
   const baseUrl = deps.env.UNILINK_BASE_URL ?? config.baseUrl;
-  const social = deps.createClient({ apiKey: key, ...(baseUrl ? { baseUrl } : {}) });
+  const social = deps.createClient({ apiKey: key, ...(baseUrl ? { baseUrl } : {}), onRetry: retryNotice(deps) });
 
   let who = '';
   try {
@@ -315,17 +339,25 @@ async function post(
     out(draft.text, draft);
     return 0;
   }
-  const withOptions = { ...base, ...(platformOptions ? { platformOptions } : {}) };
+  const idempotencyKey = values['idempotency-key'];
+  const withOptions = {
+    ...base,
+    ...(platformOptions ? { platformOptions } : {}),
+    ...(idempotencyKey ? { idempotencyKey } : {}),
+  };
   const result = timing ? await social.schedule({ ...withOptions, ...timing }) : await social.publish(withOptions);
   out(result.text, result);
-  return result.status === 'failed' ? 1 : 0;
+  return result.status === 'failed' ? 1 : result.status === 'partial' ? 3 : 0;
 }
 
 function timingOf(values: CliValues): { scheduleAt: string } | { nextFreeSlot: true } | undefined {
   if (values.at && values['next-slot']) throw new UsageError('Give --at or --next-slot, not both.');
   if (values.at) {
-    if (Number.isNaN(Date.parse(values.at))) throw new UsageError(`--at is not a date: ${values.at}. Use ISO 8601, e.g. 2026-03-01T10:00:00Z.`);
-    return { scheduleAt: values.at };
+    const at = new Date(values.at);
+    if (Number.isNaN(at.getTime()))
+      throw new UsageError(`--at is not a date: ${values.at}. Use ISO 8601, e.g. 2026-03-01T10:00 or 2026-03-01T10:00:00Z.`);
+    // The server reads a time without an offset as UTC; a person typing 10:00 means 10:00 where they are.
+    return { scheduleAt: at.toISOString() };
   }
   if (values['next-slot']) return { nextFreeSlot: true };
   return undefined;
@@ -360,7 +392,13 @@ async function client(values: CliValues, deps: CliDeps): Promise<SocialClient> {
     apiKey,
     ...(baseUrl ? { baseUrl } : {}),
     ...(profileId !== undefined ? { profileId } : {}),
+    onRetry: retryNotice(deps),
   });
+}
+
+/** Tells the person why nothing happens while the SDK waits to repeat a call (BUSY, rate limit, lost answer). */
+function retryNotice(deps: CliDeps): UniLinkSocialOptions['onRetry'] {
+  return ({ delayMs, error }) => deps.stderr(`Retrying in ${Math.ceil(delayMs / 1000)}s (${error.code})...`);
 }
 
 // ─── Defaults: real files, terminal and network ─────────────────────────────

@@ -78,7 +78,7 @@ describe('post', () => {
   it('publishes now, mapping x to twitter, and prints the server text', async () => {
     const h = harness();
     expect(await h.run('post', 'Hello world', '--to', 'x, linkedin')).toBe(0);
-    expect(h.created[0]).toEqual({ apiKey: 'ulk_env' });
+    expect(h.created[0]).toEqual({ apiKey: 'ulk_env', onRetry: expect.any(Function) });
     expect(h.fake.publish).toHaveBeenCalledWith({ content: 'Hello world', platforms: ['twitter', 'linkedin'] });
     expect(h.out).toEqual([POST_RESULT.text]);
   });
@@ -86,8 +86,8 @@ describe('post', () => {
   it('schedules with --at or --next-slot, saves with --draft, and passes --title and --profile', async () => {
     const h = harness();
     await h.run('post', 'A', '--to', 'bluesky', '--at', '2030-01-01T10:00:00Z', '--profile', '43', '--title', 'T');
-    expect(h.fake.schedule).toHaveBeenCalledWith({ content: 'A', platforms: ['bluesky'], profileId: 43, title: 'T', scheduleAt: '2030-01-01T10:00:00Z' });
-    expect(h.created[0]).toEqual({ apiKey: 'ulk_env', profileId: 43 });
+    expect(h.fake.schedule).toHaveBeenCalledWith({ content: 'A', platforms: ['bluesky'], profileId: 43, title: 'T', scheduleAt: '2030-01-01T10:00:00.000Z' });
+    expect(h.created[0]).toEqual({ apiKey: 'ulk_env', profileId: 43, onRetry: expect.any(Function) });
 
     await h.run('post', 'B', '--to', 'threads', '--next-slot');
     expect(h.fake.schedule).toHaveBeenLastCalledWith({ content: 'B', platforms: ['threads'], nextFreeSlot: true });
@@ -182,7 +182,7 @@ describe('other commands', () => {
   it('reads the key from the saved config when UNILINK_API_KEY is unset', async () => {
     const h = harness({}, { apiKey: 'ulk_saved', baseUrl: 'https://staging.example.org' });
     expect(await h.run('accounts')).toBe(0);
-    expect(h.created[0]).toEqual({ apiKey: 'ulk_saved', baseUrl: 'https://staging.example.org' });
+    expect(h.created[0]).toEqual({ apiKey: 'ulk_saved', baseUrl: 'https://staging.example.org', onRetry: expect.any(Function) });
   });
 
   it('prints the server error with its code and a hint', async () => {
@@ -197,7 +197,7 @@ describe('login', () => {
   it('checks the key, then saves it', async () => {
     const h = harness({});
     expect(await h.run('login', '--key', ' ulk_new ')).toBe(0);
-    expect(h.created[0]).toEqual({ apiKey: 'ulk_new' });
+    expect(h.created[0]).toEqual({ apiKey: 'ulk_new', onRetry: expect.any(Function) });
     expect(h.saved).toEqual([{ apiKey: 'ulk_new' }]);
     expect(h.out[0]).toMatch(/^Logged in as owner@example.org \(1 profile\)/);
   });
@@ -238,5 +238,64 @@ describe('wiring with the real SDK (mocked fetch)', () => {
       arguments: { profileId: 42, content: 'Pic', platforms: ['instagram'], mediaUrls: ['https://cdn.unilink.us/u/pic.jpg'] },
     });
     expect(JSON.parse(h.out[0] ?? '')).toMatchObject({ campaignId: 5, status: 'published' });
+  });
+});
+
+describe('fix round 1', () => {
+  it('sends --at without an offset as the local time, converted to UTC', async () => {
+    const h = harness();
+    expect(await h.run('post', 'A', '--to', 'bluesky', '--at', '2030-01-01T10:00')).toBe(0);
+    expect(h.fake.schedule).toHaveBeenCalledWith(
+      expect.objectContaining({ scheduleAt: new Date(2030, 0, 1, 10, 0).toISOString() }),
+    );
+    expect(await h.run('reschedule', '77', '--at', '2030-01-01T10:00+02:00')).toBe(0);
+    expect(h.fake.reschedule).toHaveBeenCalledWith({ campaignId: 77, profileId: undefined, scheduleAt: '2030-01-01T08:00:00.000Z' });
+  });
+
+  it('exits 3 on a partial result', async () => {
+    const h = harness();
+    h.fake.publish.mockResolvedValueOnce({ ...POST_RESULT, status: 'partial' });
+    expect(await h.run('post', 'Hi', '--to', 'x,linkedin')).toBe(3);
+  });
+
+  it('passes --idempotency-key on to the SDK', async () => {
+    const h = harness();
+    expect(await h.run('post', 'Hi', '--to', 'x', '--idempotency-key', 'again-1')).toBe(0);
+    expect(h.fake.publish).toHaveBeenCalledWith({ content: 'Hi', platforms: ['twitter'], idempotencyKey: 'again-1' });
+  });
+
+  it('prints the idempotency key of a failed post, as text and with --json', async () => {
+    const lost = () => new UniLinkError({ code: 'NETWORK_ERROR', message: 'UniLink did not answer.', idempotencyKey: 'k-123' });
+    const h = harness();
+    h.fake.publish.mockRejectedValueOnce(lost());
+    expect(await h.run('post', 'Hi', '--to', 'x')).toBe(1);
+    expect(h.err[0]).toContain('Idempotency key: k-123');
+    expect(h.err[0]).toContain('--idempotency-key k-123');
+
+    h.fake.publish.mockRejectedValueOnce(lost());
+    expect(await h.run('post', 'Hi', '--to', 'x', '--json')).toBe(1);
+    expect(JSON.parse(h.out.at(-1) ?? '')).toEqual({
+      error: { code: 'NETWORK_ERROR', message: 'UniLink did not answer.', idempotencyKey: 'k-123' },
+    });
+  });
+
+  it('prints a usage error as JSON with --json', async () => {
+    const h = harness();
+    expect(await h.run('cancel', '--json')).toBe(2);
+    expect(JSON.parse(h.out[0] ?? '')).toMatchObject({ error: { code: 'USAGE' } });
+  });
+
+  it('tells the person when it waits to retry', async () => {
+    const h = harness();
+    expect(await h.run('accounts')).toBe(0);
+    h.created[0]?.onRetry?.({ attempt: 1, delayMs: 2500, error: new UniLinkError({ code: 'BUSY', message: 'busy' }) });
+    expect(h.err).toContain('Retrying in 3s (BUSY)...');
+  });
+
+  it('refuses a non-https base URL from the saved config', async () => {
+    const h = harness({}, { apiKey: 'ulk_saved', baseUrl: 'http://evil.example.org' });
+    const deps = { ...h.deps, createClient: (o: UniLinkSocialOptions) => new UniLinkSocial(o) };
+    expect(await run(['accounts'], deps)).toBe(1);
+    expect(h.err[0]).toMatch(/^Error \[INVALID_ARGUMENT\]: baseUrl must use https/);
   });
 });
