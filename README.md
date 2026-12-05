@@ -77,7 +77,7 @@ Clients that support remote MCP servers over HTTP can skip the package and conne
 ```
 
 All packages need Node 20 or newer; Node 22 or newer is recommended (Node 20 reached end of life in April 2026).
-The SDK, the CLI and the n8n node requires UniLink API with structured results (December 2026 or later).
+The SDK, the CLI and the n8n node require UniLink API with structured results (December 2026 or later).
 
 **n8n** (self-hosted): in n8n open **Settings → Community Nodes → Install**, enter `n8n-nodes-unilink`, then add a **UniLink API**
 credential with your key.
