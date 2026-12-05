@@ -4,7 +4,8 @@ An MCP server that lets Claude Desktop, Cursor and other MCP clients post to 13 
 [UniLink Social Planner](https://unil.ink/?utm_source=npm&utm_medium=oss&utm_campaign=unilink-social).
 
 It runs over stdio and forwards `tools/list` and `tools/call` to UniLink's hosted MCP endpoint, so the tools, their
-descriptions and their input schemas are always the server's own.
+descriptions and their input schemas are always the server's own. The output schemas and `structuredContent` the server
+adds with the next UniLink release pass through unchanged as well.
 
 ## Setup
 

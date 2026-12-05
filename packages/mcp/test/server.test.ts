@@ -4,7 +4,7 @@ import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';
 import { UniLinkSocial } from '@unilink/social';
 import { ALLOWED_TOOLS, createProxyServer } from '../src/server.js';
-import { headerOf, json, mockFetch, toolError, toolText } from '../../sdk/test/helpers.js';
+import { headerOf, json, mockFetch, toolError, toolStructured, toolText } from '../../sdk/test/helpers.js';
 
 async function connect(fetch: typeof globalThis.fetch) {
   const upstream = new UniLinkSocial({ apiKey: 'ulk_test', fetch, maxRetries: 0 });
@@ -50,6 +50,27 @@ describe('MCP proxy', () => {
     expect(calls[0]?.rpc?.params).toEqual({ name: 'publish_to_social', arguments: { profileId: 42, content: 'Hi', platforms: ['bluesky'] } });
     expect(result.content).toEqual([{ type: 'text', text: 'campaignId=1 status=published idempotentReplay=false' }]);
     expect(result.isError).toBeFalsy();
+  });
+
+  it('passes outputSchema and structuredContent through untouched, so the client validates them', async () => {
+    const outputSchema = {
+      type: 'object',
+      properties: { campaignId: { type: 'integer' }, status: { type: 'string', enum: ['published', 'scheduled', 'partial', 'failed'] } },
+      required: ['campaignId', 'status'],
+    };
+    const structuredContent = { campaignId: 1, status: 'published', nextFreeSlot: false, futureField: { kept: true } };
+    const { fetch } = mockFetch(
+      json({ jsonrpc: '2.0', id: 1, result: { tools: [{ ...TOOLS.tools[0]!, outputSchema }] } }),
+      toolStructured('campaignId=1 status=published idempotentReplay=false', structuredContent),
+    );
+    const client = await connect(fetch);
+
+    const listed = await client.listTools();
+    const result = await client.callTool({ name: 'publish_to_social', arguments: { content: 'Hi' } });
+
+    expect(listed.tools[0]?.outputSchema).toEqual(outputSchema);
+    expect(result.structuredContent).toEqual(structuredContent);
+    expect(result.content).toEqual([{ type: 'text', text: 'campaignId=1 status=published idempotentReplay=false' }]);
   });
 
   it('passes a tool error through untouched', async () => {
