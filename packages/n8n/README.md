@@ -38,10 +38,10 @@ Schedule At is read in the workflow's time zone (Workflow settings), unless the 
 also usable as a tool by the AI Agent node; for a community node n8n requires the environment variable
 `N8N_COMMUNITY_PACKAGES_ALLOW_TOOL_USAGE=true` for that.
 
-Output: the server's text in `text`, plus `campaignId`, `status`, `scheduledAt`, and one entry per network in
-`platforms` (`status`, `postId`, `url`, `error`). List adds `pagination`. From the next UniLink release the server also
-sends structured results; the node then outputs that object as it is (List: `total`, `hasMore`, `nextSkip`,
-`campaigns`), plus `text`.
+Output: the tool's structured result as it is, plus the server's text in `text`. Publish and Schedule give
+`campaignId`, `status`, `scheduledAt` and one entry per network in `platforms` (`status`, `postId`, `url`, `error`);
+List gives `total`, `hasMore`, `nextSkip` and `campaigns`. The node requires UniLink API with structured results (December 2026 or later); an older server
+fails with `[UNSUPPORTED_SERVER]`.
 
 Media goes in as public https links, one per line (commas are part of many image CDN links). The Free plan allows 5 posts a month; UniLink
 Social removes that limit ([billing](https://unilink.us/billing#social)).

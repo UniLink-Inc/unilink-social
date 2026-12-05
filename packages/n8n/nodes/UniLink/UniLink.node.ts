@@ -18,10 +18,10 @@ interface ToolResult {
   structuredContent?: unknown;
 }
 
-/** A tool's answer: its text, and its structuredContent when the server sends one (MCP 2025-06-18). */
+/** A tool's answer: its structuredContent (MCP 2025-06-18) and its text for people. */
 export interface ToolAnswer {
   text: string;
-  structured?: IDataObject;
+  structured: IDataObject;
 }
 
 const isObject = (v: unknown): v is IDataObject => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -40,13 +40,6 @@ const PLATFORM_NAMES: Record<string, string> = {
   bluesky: 'Bluesky',
   wordpress: 'WordPress',
   slack: 'Slack',
-};
-
-/** The display names smm_list_connected_accounts prints, to platform keys. */
-const DISPLAY_TO_PLATFORM: Record<string, string> = {
-  'facebook page': 'facebook',
-  'twitter/x': 'twitter',
-  ...Object.fromEntries(Object.keys(PLATFORM_NAMES).map((p) => [p, p])),
 };
 
 const POSTING = ['publish', 'schedule', 'draft'];
@@ -120,7 +113,10 @@ function zoneOffsetMs(instant: number, timeZone: string): number {
   return asUtc - Math.floor(instant / 1000) * 1000;
 }
 
-/** One tools/call to UniLink's hosted MCP endpoint. Throws on a transport, JSON-RPC or tool error. */
+/**
+ * One tools/call to UniLink's hosted MCP endpoint. Throws on a transport, JSON-RPC or tool error, and with
+ * UNSUPPORTED_SERVER when a successful answer has no structuredContent (a UniLink API older than this node needs).
+ */
 export async function callTool(ctx: Context, name: string, args: IDataObject, itemIndex = 0): Promise<ToolAnswer> {
   const credentials = await ctx.getCredentials('uniLinkApi');
   let baseUrl: string;
@@ -158,54 +154,11 @@ export async function callTool(ctx: Context, name: string, args: IDataObject, it
     throw fail(`[${error.errorCode ?? 'ERROR'}] ${error.message ?? text}`);
   }
   const structured = body.result.structuredContent;
-  return isObject(structured) ? { text, structured } : { text };
-}
-
-/**
- * The item a tool's answer becomes: its structuredContent plus `text` when the server sends structuredContent; else
- * "campaignId=… status=… …" and the per-platform lines the post tools end with, and pagination for the list tool.
- */
-export function parseResult(text: string, structured?: IDataObject): IDataObject {
-  if (structured) return { ...structured, text };
-  const lines = text.split(/\r?\n/);
-  const out: IDataObject = { text };
-  const start = lines.map((l) => /^campaignId=\d+ status=/.test(l)).lastIndexOf(true);
-  if (start >= 0) {
-    const head = keyValues(lines[start] ?? '');
-    out.campaignId = Number(head.campaignId);
-    out.status = head.status;
-    if (head.scheduledAt) out.scheduledAt = head.scheduledAt;
-    if (head.idempotentReplay) out.idempotentReplay = head.idempotentReplay === 'true';
-    const platforms: IDataObject[] = [];
-    for (const line of lines.slice(start + 1)) {
-      const m = line.match(/^([a-z]+): ([A-Z_]+)(.*)$/);
-      if (!m) continue;
-      let rest = m[3] ?? '';
-      const result: IDataObject = { platform: m[1], status: m[2] };
-      const e = rest.indexOf(' error=');
-      if (e >= 0) {
-        result.error = rest.slice(e + 7);
-        rest = rest.slice(0, e);
-      }
-      Object.assign(result, keyValues(rest));
-      platforms.push(result);
-    }
-    out.platforms = platforms;
-  }
-  for (const line of lines) {
-    const m = line.match(/^Pagination: (\{.*\})\s*$/);
-    if (m) out.pagination = JSON.parse(m[1] ?? '{}') as IDataObject;
-  }
-  return out;
-}
-
-function keyValues(s: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const token of s.trim().split(/\s+/)) {
-    const eq = token.indexOf('=');
-    if (eq > 0) out[token.slice(0, eq)] = token.slice(eq + 1);
-  }
-  return out;
+  if (!isObject(structured))
+    throw fail(
+      `[UNSUPPORTED_SERVER] ${name} answered without a structured result. This node requires UniLink API with structured results (December 2026 or later).`,
+    );
+  return { text, structured };
 }
 
 export class UniLink implements INodeType {
@@ -356,40 +309,24 @@ export class UniLink implements INodeType {
   methods = {
     loadOptions: {
       async getProfiles(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
-        const { text, structured } = await callTool(this, 'get_account_info', {});
-        if (structured)
-          return (Array.isArray(structured.profiles) ? structured.profiles : []).filter(isObject).map((p) => ({
-            name: `@${String(p.username ?? '')} (${String(p.name ?? 'Untitled')})`,
-            value: Number(p.id),
-          }));
-        const options: INodePropertyOptions[] = [];
-        for (const line of text.split(/\r?\n/)) {
-          const m = line.match(/^\s+- \[ID: (\d+)\] @(\S*) — (.*)$/);
-          if (m) options.push({ name: `@${m[2]} (${m[3]})`, value: Number(m[1]) });
-        }
-        return options;
+        const { structured } = await callTool(this, 'get_account_info', {});
+        return (Array.isArray(structured.profiles) ? structured.profiles : []).filter(isObject).map((p) => ({
+          name: `@${String(p.username ?? '')} (${String(p.name ?? 'Untitled')})`,
+          value: Number(p.id),
+        }));
       },
 
       async getPlatforms(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
         const profileId = this.getCurrentNodeParameter('profileId');
         if (!profileId) return [];
-        const { text, structured } = await callTool(this, 'smm_list_connected_accounts', { profileId: Number(profileId) });
+        const { structured } = await callTool(this, 'smm_list_connected_accounts', { profileId: Number(profileId) });
         const options: INodePropertyOptions[] = [];
-        if (structured) {
-          for (const row of (Array.isArray(structured.platforms) ? structured.platforms : []).filter(isObject)) {
-            const platform = String(row.platform ?? '');
-            const accounts = (Array.isArray(row.accounts) ? row.accounts : []).filter(isObject);
-            if (!PLATFORM_NAMES[platform] || accounts.length === 0) continue;
-            const account = accounts.find((a) => a.postsHere === true) ?? accounts[0]!;
-            options.push({ name: `${PLATFORM_NAMES[platform]}: ${String(account.name ?? '')}`, value: platform });
-          }
-          return options;
-        }
-        for (const line of text.split(/\r?\n/)) {
-          const m = line.match(/^\s+([A-Za-z/ ]+?): (.*) \(ID: \d+\)/);
-          const platform = m ? DISPLAY_TO_PLATFORM[(m[1] ?? '').trim().toLowerCase()] : undefined;
-          if (platform && !options.some((o) => o.value === platform))
-            options.push({ name: `${PLATFORM_NAMES[platform]}: ${m?.[2] ?? ''}`, value: platform });
+        for (const row of (Array.isArray(structured.platforms) ? structured.platforms : []).filter(isObject)) {
+          const platform = String(row.platform ?? '');
+          const accounts = (Array.isArray(row.accounts) ? row.accounts : []).filter(isObject);
+          if (!PLATFORM_NAMES[platform] || accounts.length === 0) continue;
+          const account = accounts.find((a) => a.postsHere === true) ?? accounts[0]!;
+          options.push({ name: `${PLATFORM_NAMES[platform]}: ${String(account.name ?? '')}`, value: platform });
         }
         return options;
       },
@@ -455,7 +392,7 @@ export class UniLink implements INodeType {
         }
 
         const { text, structured } = await callTool(this, tool, args, i);
-        out.push({ json: parseResult(text, structured), pairedItem: { item: i } });
+        out.push({ json: { ...structured, text }, pairedItem: { item: i } });
       } catch (error) {
         if (this.continueOnFail()) {
           out.push({ json: { error: (error as Error).message }, pairedItem: { item: i } });
