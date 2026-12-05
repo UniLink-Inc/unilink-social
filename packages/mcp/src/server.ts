@@ -101,6 +101,15 @@ function failure(error: unknown, tool: string, args: Record<string, unknown>): C
       message += ' The post may have gone out. Call list_smm_campaigns and check before posting again.';
     }
   }
-  const body = { success: false, errorCode: known ? error.code : 'INTERNAL', message, retryable };
+  // HTTP 429 / 503 that outlasted the SDK's retries: nothing ran, so the model may repeat after retryAfterSeconds.
+  const refused = known && (error.code === 'RATE_LIMITED' || error.code === 'UNAVAILABLE');
+  if (refused) retryable = error.retryable;
+  const body = {
+    success: false,
+    errorCode: known ? error.code : 'INTERNAL',
+    message,
+    retryable,
+    ...(refused && error.retryAfterSeconds !== undefined ? { retryAfterSeconds: error.retryAfterSeconds } : {}),
+  };
   return { content: [{ type: 'text', text: JSON.stringify(body) }], isError: true };
 }

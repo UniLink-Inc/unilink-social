@@ -9,7 +9,8 @@ descriptions and their input schemas are always the server's own.
 ## Setup
 
 Create an API key in the UniLink Dashboard under **Settings → Developer API**: for all profiles, with the scopes
-profile:read, social:read and social:write. Then add the server to your client's config:
+profile:read, social:read and social:write. `npx` needs Node 20 or newer (22 or newer recommended). Then add the
+server to your client's config:
 
 ```json
 {

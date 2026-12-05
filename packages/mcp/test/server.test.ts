@@ -151,3 +151,22 @@ describe('MCP proxy scope and failures', () => {
     expect(body).toMatchObject({ errorCode: 'NETWORK_ERROR', retryable: true });
   });
 });
+
+describe('MCP proxy, refused requests', () => {
+  const textOf = (result: unknown) => JSON.parse((result as { content: Array<{ text: string }> }).content[0]!.text);
+
+  it('passes retryable and retryAfterSeconds through for a 429 that outlasted the retries', async () => {
+    const { fetch } = mockFetch(new Response('', { status: 429, headers: { 'Retry-After': '30' } }));
+    const client = await connect(fetch);
+    const body = textOf(await client.callTool({ name: 'publish_to_social', arguments: { content: 'Hi', platforms: ['x'] } }));
+    expect(body).toEqual({ success: false, errorCode: 'RATE_LIMITED', message: 'UniLink answered HTTP 429.', retryable: true, retryAfterSeconds: 30 });
+  });
+
+  it('marks a 503 retryable', async () => {
+    const { fetch } = mockFetch(new Response('', { status: 503 }));
+    const client = await connect(fetch);
+    const body = textOf(await client.callTool({ name: 'list_smm_campaigns', arguments: { profileId: 1 } }));
+    expect(body).toMatchObject({ errorCode: 'UNAVAILABLE', retryable: true });
+    expect(body).not.toHaveProperty('retryAfterSeconds');
+  });
+});
