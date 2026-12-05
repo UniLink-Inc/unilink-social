@@ -1,0 +1,15 @@
+{
+  "node": "n8n-nodes-unilink.uniLink",
+  "nodeVersion": "1.0",
+  "codexVersion": "1.0",
+  "categories": [
+    "Marketing"
+  ],
+  "resources": {
+    "primaryDocumentation": [
+      {
+        "url": "https://github.com/UniLink-Inc/unilink-social/tree/main/packages/n8n#readme"
+      }
+    ]
+  }
+}

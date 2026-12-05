@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { IExecuteFunctions, ILoadOptionsFunctions } from 'n8n-workflow';
-import { parseResult, UniLink } from '../nodes/UniLink/UniLink.node.js';
+import { checkBaseUrl, idempotencyKey, parseResult, toUtcIso, UniLink } from '../nodes/UniLink/UniLink.node.js';
 
 const reply = (text: string, isError = false) => ({
   statusCode: 200,
@@ -8,14 +8,23 @@ const reply = (text: string, isError = false) => ({
 });
 
 /** A fake n8n context: node parameters per item, and a recorded httpRequestWithAuthentication. */
-function context(params: Record<string, unknown>[], replies: unknown[], continueOnFail = false) {
+function context(
+  params: Record<string, unknown>[],
+  replies: unknown[],
+  continueOnFail = false,
+  env: { runIndex?: number; timezone?: string; baseUrl?: string } = {},
+) {
   const http = vi.fn(async () => replies.shift());
   const ctx = {
     getInputData: () => params.map(() => ({ json: {} })),
     getNodeParameter: (name: string, i: number, fallback?: unknown) => params[i]?.[name] ?? fallback,
     getCurrentNodeParameter: (name: string) => params[0]?.[name],
-    getCredentials: async () => ({ apiKey: 'ulk_test', baseUrl: 'https://unilink.us/' }),
+    getCredentials: async () => ({ apiKey: 'ulk_test', baseUrl: env.baseUrl ?? 'https://unilink.us/' }),
     getExecutionId: () => 'exec:123',
+    getInstanceId: () => 'instance-a',
+    getWorkflow: () => ({ id: 'wf1', name: 'W', active: false }),
+    getWorkflowDataProxy: () => ({ $runIndex: env.runIndex ?? 0 }),
+    getTimezone: () => env.timezone ?? 'UTC',
     getNode: () => ({ name: 'UniLink', type: 'uniLink', typeVersion: 1, position: [0, 0], parameters: {} }),
     continueOnFail: () => continueOnFail,
     helpers: { httpRequestWithAuthentication: http },
@@ -26,7 +35,7 @@ function context(params: Record<string, unknown>[], replies: unknown[], continue
 describe('n8n node', () => {
   it('publishes through the uniLinkApi credential with a per-item idempotency key', async () => {
     const { ctx, http } = context(
-      [{ operation: 'publish', profileId: '42', content: 'Hi', platforms: ['twitter'], mediaUrls: 'https://e.org/a.jpg,\nhttps://e.org/b.jpg', tiktokPrivacy: '' }],
+      [{ operation: 'publish', profileId: '42', content: 'Hi', platforms: ['twitter'], mediaUrls: 'https://e.org/a.jpg\r\nhttps://res.cloudinary.com/d/image/upload/w_500,h_300/b.jpg\n', tiktokPrivacy: '' }],
       [reply('Sent.\r\ncampaignId=9 status=partial idempotentReplay=false\r\ntwitter: PUBLISHED postId=1 url=https://x.com/a\r\n')],
     );
 
@@ -42,9 +51,9 @@ describe('n8n node', () => {
       arguments: {
         profileId: 42,
         platforms: ['twitter'],
-        mediaUrls: ['https://e.org/a.jpg', 'https://e.org/b.jpg'],
+        mediaUrls: ['https://e.org/a.jpg', 'https://res.cloudinary.com/d/image/upload/w_500,h_300/b.jpg'],
         content: 'Hi',
-        idempotencyKey: 'n8n-exec123-0',
+        idempotencyKey: idempotencyKey(['instance-a', 'wf1', 'exec:123', 0, 0]),
       },
     });
     expect(out?.[0]?.json).toMatchObject({ campaignId: 9, status: 'partial', idempotentReplay: false, platforms: [{ platform: 'twitter', status: 'PUBLISHED', postId: '1' }] });
@@ -112,5 +121,69 @@ describe('n8n node', () => {
     expect(parseResult('campaignId=3 status=failed\nlinkedin: FAILED postId=8 error=token expired, reconnect').platforms).toEqual([
       { platform: 'linkedin', status: 'FAILED', postId: '8', error: 'token expired, reconnect' },
     ]);
+  });
+});
+
+describe('n8n node, fix round 1', () => {
+  const post = { operation: 'publish', profileId: 42, content: 'Hi', platforms: ['twitter'] };
+  const keyOf = (http: ReturnType<typeof vi.fn>, n = 0) =>
+    (http.mock.calls[n] as unknown as [string, { body: { params: { arguments: { idempotencyKey: string } } } }])[1].body.params.arguments
+      .idempotencyKey;
+
+  it('gives each loop batch its own idempotency key although item indexes repeat', async () => {
+    const first = context([post], [reply('campaignId=1 status=published')], false, { runIndex: 0 });
+    const second = context([post], [reply('campaignId=2 status=published')], false, { runIndex: 1 });
+    await new UniLink().execute.call(first.ctx as unknown as IExecuteFunctions);
+    await new UniLink().execute.call(second.ctx as unknown as IExecuteFunctions);
+    const a = keyOf(first.http);
+    const b = keyOf(second.http);
+    expect(a).not.toBe(b);
+    expect(a).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+    expect(b).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+  });
+
+  it('builds the key from instance, workflow, execution, run and item', () => {
+    const base = ['instance-a', 'wf1', '123', 0, 0];
+    const key = idempotencyKey(base);
+    expect(idempotencyKey([...base])).toBe(key);
+    for (let i = 0; i < base.length; i++) {
+      const changed = [...base];
+      changed[i] = typeof changed[i] === 'number' ? 1 : 'other';
+      expect(idempotencyKey(changed)).not.toBe(key);
+    }
+    expect(key).toMatch(/^n8n-[0-9a-f]{28}$/);
+  });
+
+  it('reads Schedule At in the workflow time zone', async () => {
+    const { ctx, http } = context(
+      [{ operation: 'schedule', profileId: 42, content: 'S', platforms: ['bluesky'], when: 'at', scheduleAt: '2030-07-01T10:00:00' }],
+      [reply('campaignId=1 status=scheduled')],
+      false,
+      { timezone: 'Europe/Kyiv' },
+    );
+    await new UniLink().execute.call(ctx as unknown as IExecuteFunctions);
+    const args = (http.mock.calls[0] as unknown as [string, { body: { params: { arguments: { scheduleAt: string } } } }])[1].body.params
+      .arguments;
+    expect(args.scheduleAt).toBe('2030-07-01T07:00:00.000Z');
+  });
+
+  it('converts wall time across time zones and keeps an explicit offset', () => {
+    expect(toUtcIso('2030-01-15T10:00:00', 'America/New_York')).toBe('2030-01-15T15:00:00.000Z');
+    expect(toUtcIso('2030-07-15T10:00:00', 'America/New_York')).toBe('2030-07-15T14:00:00.000Z');
+    expect(toUtcIso('2030-01-15T10:00:00.000', 'UTC')).toBe('2030-01-15T10:00:00.000Z');
+    expect(toUtcIso('2030-01-15T10:00:00+02:00', 'America/New_York')).toBe('2030-01-15T08:00:00.000Z');
+    expect(() => toUtcIso('soon', 'UTC')).toThrow(/not a date/);
+  });
+
+  it('refuses a credential base URL that is not https (except localhost)', async () => {
+    expect(checkBaseUrl('http://localhost:5000/')).toBe('http://localhost:5000');
+    expect(() => checkBaseUrl('http://unilink.us')).toThrow(/https/);
+    const { ctx, http } = context([post], [], false, { baseUrl: 'http://unilink.us' });
+    await expect(new UniLink().execute.call(ctx as unknown as IExecuteFunctions)).rejects.toThrow(/must use https/);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('can be used as an AI agent tool', () => {
+    expect(new UniLink().description.usableAsTool).toBe(true);
   });
 });

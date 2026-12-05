@@ -41,18 +41,92 @@ const DISPLAY_TO_PLATFORM: Record<string, string> = {
 };
 
 const POSTING = ['publish', 'schedule', 'draft'];
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** The credential's base URL without a trailing slash; only https, or http on localhost, so the key is never sent in clear text. */
+export function checkBaseUrl(raw: string): string {
+  let url: URL | undefined;
+  try {
+    url = new URL(raw);
+  } catch {
+    url = undefined;
+  }
+  if (!url || !(url.protocol === 'https:' || (url.protocol === 'http:' && LOCAL_HOSTS.has(url.hostname))))
+    throw new Error(`The UniLink credential's Base URL must use https (http only for localhost): ${raw}`);
+  return raw.replace(/\/+$/, '');
+}
+
+/** cyrb53: a small non-cryptographic 53-bit string hash, as 14 hex digits. */
+function cyrb53(text: string, seed: number): string {
+  let h1 = 0xdeadbeef ^ seed;
+  let h2 = 0x41c6ce57 ^ seed;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, '0');
+}
+
+/**
+ * The idempotency key of one post: the same for the node's own Retry On Fail, different for every item, every run of
+ * the node inside a loop (Loop Over Items reuses item indexes, the run index tells the batches apart), every
+ * execution, workflow and n8n instance (execution ids restart after a database reset or on another instance).
+ */
+export function idempotencyKey(parts: Array<string | number | undefined>): string {
+  const text = parts.map((p) => String(p ?? '')).join('|');
+  return `n8n-${cyrb53(text, 1)}${cyrb53(text, 2)}`;
+}
+
+/** UTC ISO time of a date-time the user picked: a value without an offset is wall time in the workflow's time zone. */
+export function toUtcIso(value: string, timeZone: string): string {
+  const m = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?)?$/);
+  if (!m) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) throw new Error(`Schedule At is not a date: ${value}`);
+    return date.toISOString();
+  }
+  const wall = Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0));
+  let utc = wall - zoneOffsetMs(wall, timeZone);
+  const second = zoneOffsetMs(utc, timeZone); // the offset can differ across a DST change
+  utc = wall - second;
+  return new Date(utc).toISOString();
+}
+
+function zoneOffsetMs(instant: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).formatToParts(new Date(instant));
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'));
+  return asUtc - Math.floor(instant / 1000) * 1000;
+}
 
 /** One tools/call to UniLink's hosted MCP endpoint. Throws on a transport, JSON-RPC or tool error. */
 export async function callTool(ctx: Context, name: string, args: IDataObject, itemIndex = 0): Promise<string> {
   const credentials = await ctx.getCredentials('uniLinkApi');
-  const baseUrl = String(credentials.baseUrl || 'https://unilink.us').replace(/\/+$/, '');
+  let baseUrl: string;
+  try {
+    baseUrl = checkBaseUrl(String(credentials.baseUrl || 'https://unilink.us'));
+  } catch (error) {
+    throw new NodeOperationError(ctx.getNode(), (error as Error).message, { itemIndex });
+  }
   const response = (await ctx.helpers.httpRequestWithAuthentication.call(ctx, 'uniLinkApi', {
     method: 'POST',
     url: `${baseUrl}/mcp`,
     headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'MCP-Protocol-Version': '2025-06-18' },
     body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
     json: true,
-    timeout: 240_000,
+    timeout: 120_000, // UniLink's proxy ends a request after about 100 s
     returnFullResponse: true,
     ignoreHttpStatusErrors: true,
   })) as { statusCode: number; body: { result?: ToolResult; error?: { code?: number; message?: string }; error_description?: string } };
@@ -130,6 +204,7 @@ export class UniLink implements INodeType {
     subtitle: '={{$parameter["operation"]}}',
     description: 'Publish, schedule and draft posts on 13 social networks with UniLink Social Planner',
     defaults: { name: 'UniLink Social Planner' },
+    usableAsTool: true,
     inputs: [NodeConnectionTypes.Main],
     outputs: [NodeConnectionTypes.Main],
     credentials: [{ name: 'uniLinkApi', required: true }],
@@ -185,7 +260,7 @@ export class UniLink implements INodeType {
         type: 'string',
         default: '',
         displayOptions: { show: { operation: POSTING } },
-        description: 'Public https links to images or videos, separated by commas or new lines (up to 10)',
+        description: 'Public https links to images or videos, one per line (up to 10)',
       },
       {
         displayName: 'Title',
@@ -307,7 +382,7 @@ export class UniLink implements INodeType {
           const content = this.getNodeParameter('content', i) as string;
           const platforms = this.getNodeParameter('platforms', i) as string[];
           const mediaUrls = (this.getNodeParameter('mediaUrls', i, '') as string)
-            .split(/[\n,]/)
+            .split(/\r?\n/) // not commas: image CDN links carry them (w_500,h_300)
             .map((u) => u.trim())
             .filter(Boolean);
           const title = this.getNodeParameter('title', i, '') as string;
@@ -322,12 +397,18 @@ export class UniLink implements INodeType {
             args.content = content;
             const privacy = this.getNodeParameter('tiktokPrivacy', i, '') as string;
             if (privacy) args.platformOptions = { tiktok: { privacyLevel: privacy } };
-            // A retried execution must not post twice: one key per execution and item.
-            args.idempotencyKey = `n8n-${this.getExecutionId()}-${i}`.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+            // The node's own Retry On Fail repeats the call with the same key, so it cannot post twice.
+            args.idempotencyKey = idempotencyKey([
+              this.getInstanceId(),
+              this.getWorkflow().id,
+              this.getExecutionId(),
+              this.getWorkflowDataProxy(i).$runIndex,
+              i,
+            ]);
             if (operation === 'schedule') {
               tool = 'schedule_social_post';
               if (this.getNodeParameter('when', i) === 'nextSlot') args.useNextFreeSlot = true;
-              else args.scheduleAt = new Date(this.getNodeParameter('scheduleAt', i) as string).toISOString();
+              else args.scheduleAt = toUtcIso(String(this.getNodeParameter('scheduleAt', i)), this.getTimezone());
             } else {
               tool = 'publish_to_social';
             }
