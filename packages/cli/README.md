@@ -4,7 +4,7 @@
 [UniLink Social Planner](https://unil.ink/?utm_source=npm&utm_medium=oss&utm_campaign=unilink-social).
 
 ```sh
-npm install -g @unilink/social-cli
+npm install -g @unilink/social-cli    # Node 20+, 22+ recommended
 unilink login                      # paste a key from Dashboard > Settings > Developer API
 unilink accounts                   # what is connected
 unilink post "Launch day!" --to x,linkedin,bluesky
@@ -34,8 +34,8 @@ Global options: `--profile <id>` (default: your first profile) and `--json` (mac
 
 - `--media https://…` passes the link on. `--media ./photo.jpg` uploads the file first, one file at a time. The
   upload route ships with the next UniLink Core release; until then the upload answers `NOT_FOUND`.
-- `--at` takes ISO 8601. A time without an offset (`2026-03-01T10:00`) is your computer's local time; add `Z` or
-  `+02:00` to say otherwise.
+- `--at` takes ISO 8601 with a time. A time without an offset (`2026-03-01T10:00`) is your computer's local time;
+  add `Z` or `+02:00` to say otherwise. A date alone is refused.
 - When a post's answer is lost, the CLI repeats it with the same idempotency key. If it still fails, the error shows
   the key: check `unilink posts`, or run the same command again with `--idempotency-key <key>`, which cannot post
   twice. While it waits to repeat a call it prints `Retrying in Ns (CODE)...` to stderr.

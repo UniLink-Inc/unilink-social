@@ -299,3 +299,28 @@ describe('fix round 1', () => {
     expect(h.err[0]).toMatch(/^Error \[INVALID_ARGUMENT\]: baseUrl must use https/);
   });
 });
+
+describe('polish round', () => {
+  it('refuses a date-only --at instead of reading it as midnight UTC', async () => {
+    const h = harness();
+    expect(await h.run('post', 'A', '--to', 'bluesky', '--at', '2026-03-01')).toBe(2);
+    expect(h.err[0]).toMatch(/--at needs a time as well as a date, e\.g\. 2026-03-01T09:00/);
+    expect(await h.run('reschedule', '77', '--at', '2026-03-01')).toBe(2);
+    expect(h.fake.schedule).not.toHaveBeenCalled();
+    expect(h.fake.reschedule).not.toHaveBeenCalled();
+  });
+
+  it.each(['NETWORK_ERROR', 'HTTP_ERROR', 'BUSY', 'UNAVAILABLE', 'INTERNAL'])('shows the idempotency key hint after %s', async (code) => {
+    const h = harness();
+    h.fake.publish.mockRejectedValueOnce(new UniLinkError({ code, message: 'm', idempotencyKey: 'k-1' }));
+    expect(await h.run('post', 'Hi', '--to', 'x')).toBe(1);
+    expect(h.err[0]).toContain('--idempotency-key k-1');
+  });
+
+  it.each(['INVALID_ARGUMENT', 'NOT_CONNECTED', 'SOCIAL_PLAN_REQUIRED', 'LIMIT_REACHED'])('hides it after %s (nothing was posted)', async (code) => {
+    const h = harness();
+    h.fake.publish.mockRejectedValueOnce(new UniLinkError({ code, message: 'm', idempotencyKey: 'k-1' }));
+    expect(await h.run('post', 'Hi', '--to', 'x')).toBe(1);
+    expect(h.err[0]).not.toContain('idempotency');
+  });
+});

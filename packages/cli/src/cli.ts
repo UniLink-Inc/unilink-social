@@ -94,8 +94,8 @@ Global options
   -h, --help       This help
   -v, --version    Version
 
-Dates are ISO 8601. Without an offset (2026-03-01T10:00) the time is your computer's local
-time; add Z or +02:00 to say otherwise.
+Dates are ISO 8601 with a time. Without an offset (2026-03-01T10:00) the time is your computer's
+local time; add Z or +02:00 to say otherwise.
 
 Exit codes: 0 done, 1 error (or every network failed), 2 bad command line,
 3 partial (some networks took the post, some failed).
@@ -176,8 +176,11 @@ export async function run(argv: string[], overrides: Partial<CliDeps> = {}): Pro
 }
 
 /** For a failed post: how to find out whether it went out, and how to repeat it safely. */
+/** Failures after which nobody knows whether the post went out. A refused post (bad argument, not connected) did not. */
+const UNCERTAIN = new Set(['NETWORK_ERROR', 'HTTP_ERROR', 'BUSY', 'UNAVAILABLE', 'INTERNAL']);
+
 function keyHint(error: UniLinkError): string {
-  if (!error.idempotencyKey) return '';
+  if (!error.idempotencyKey || !UNCERTAIN.has(error.code)) return '';
   return (
     `\nIdempotency key: ${error.idempotencyKey}` +
     '\nCheck `unilink posts` before posting again, or repeat the same command with ' +
@@ -353,6 +356,9 @@ async function post(
 function timingOf(values: CliValues): { scheduleAt: string } | { nextFreeSlot: true } | undefined {
   if (values.at && values['next-slot']) throw new UsageError('Give --at or --next-slot, not both.');
   if (values.at) {
+    // JavaScript reads a bare date as midnight UTC, not local midnight: ask for the time instead of guessing.
+    if (/^\d{4}-\d{2}-\d{2}$/.test(values.at.trim()))
+      throw new UsageError(`--at needs a time as well as a date, e.g. ${values.at.trim()}T09:00 (your local time).`);
     const at = new Date(values.at);
     if (Number.isNaN(at.getTime()))
       throw new UsageError(`--at is not a date: ${values.at}. Use ISO 8601, e.g. 2026-03-01T10:00 or 2026-03-01T10:00:00Z.`);
