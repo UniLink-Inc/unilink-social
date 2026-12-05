@@ -9,6 +9,19 @@ import {
   resultText,
 } from './parse.js';
 import {
+  accountInfoFrom,
+  analyticsFrom,
+  brandBriefFrom,
+  campaignDetailsFrom,
+  campaignListFrom,
+  cancelResultFrom,
+  connectedAccountsFrom,
+  draftResultFrom,
+  postResultFrom,
+  rescheduleResultFrom,
+  structuredOf,
+} from './structured.js';
+import {
   PLATFORMS,
   type AccountInfo,
   type AnalyticsInput,
@@ -18,12 +31,14 @@ import {
   type CampaignRef,
   type ConnectedAccounts,
   type DraftInput,
+  type DraftResult,
   type ListPostsInput,
   type Platform,
   type PlatformInput,
   type PostInput,
   type PostResult,
   type RescheduleInput,
+  type RescheduleResult,
   type ScheduleInput,
   type SocialAnalytics,
   type ToolResult,
@@ -285,8 +300,20 @@ export class UniLinkSocial {
     }
   }
 
-  async #text(name: string, args: Record<string, unknown>): Promise<string> {
-    return resultText(await this.callTool(name, args));
+  /**
+   * Calls a tool and reads its result: from structuredContent when the server sends it, else from the text (servers
+   * before the next UniLink release send text only).
+   */
+  async #read<T>(
+    name: string,
+    args: Record<string, unknown>,
+    fromStructured: (structured: Record<string, unknown>, text: string) => T,
+    fromText: (text: string) => T,
+  ): Promise<T> {
+    const result = await this.callTool(name, args);
+    const text = resultText(result);
+    const structured = structuredOf(result);
+    return structured ? fromStructured(structured, text) : fromText(text);
   }
 
   /** The given profile, the client's default, or the account's first profile (looked up once). */
@@ -310,29 +337,32 @@ export class UniLinkSocial {
 
   /** The account, its plan and its profiles (get_account_info). Needs the profile:read scope on a scoped key. */
   async account(): Promise<AccountInfo> {
-    return parseAccountInfo(await this.#text('get_account_info', {}));
+    return this.#read('get_account_info', {}, accountInfoFrom, parseAccountInfo);
   }
 
   /** Social accounts connected to the profile, per platform, and which one each post goes to (smm_list_connected_accounts). */
   async accounts(profileId?: number): Promise<ConnectedAccounts> {
-    return parseConnectedAccounts(await this.#text('smm_list_connected_accounts', { profileId: await this.#profile(profileId) }));
+    const args = { profileId: await this.#profile(profileId) };
+    return this.#read('smm_list_connected_accounts', args, connectedAccountsFrom, parseConnectedAccounts);
   }
 
   /** Publishes now (publish_to_social). Safe to retry with the same idempotencyKey. */
   async publish(input: PostInput): Promise<PostResult> {
     const args = await this.#postArgs(input);
-    return postResult(await this.#text('publish_to_social', args), args.idempotencyKey as string);
+    const key = args.idempotencyKey as string;
+    return this.#read('publish_to_social', args, (s, text) => postResultFrom(s, text, key), (text) => postResult(text, key));
   }
 
   /** Schedules for `scheduleAt` or the profile's next free slot (schedule_social_post). */
   async schedule(input: ScheduleInput): Promise<PostResult> {
     const timing = when(input);
     const args = { ...(await this.#postArgs(input)), ...timing };
-    return postResult(await this.#text('schedule_social_post', args), args.idempotencyKey as string);
+    const key = args.idempotencyKey as string;
+    return this.#read('schedule_social_post', args, (s, text) => postResultFrom(s, text, key), (text) => postResult(text, key));
   }
 
   /** Saves a draft in the Social Planner; nothing is posted (create_social_draft). Platforms need not be connected. */
-  async draft(input: DraftInput): Promise<CampaignRef> {
+  async draft(input: DraftInput): Promise<DraftResult> {
     const platforms = normalizePlatforms(input.platforms);
     const args: Record<string, unknown> = {
       profileId: await this.#profile(input.profileId),
@@ -341,7 +371,7 @@ export class UniLinkSocial {
     };
     if (input.mediaUrls?.length) args.mediaUrls = input.mediaUrls;
     if (input.title) args.title = input.title;
-    return campaignRef(await this.#text('create_social_draft', args));
+    return this.#read('create_social_draft', args, draftResultFrom, campaignRef);
   }
 
   /** The profile's campaigns, newest first (list_smm_campaigns). */
@@ -350,26 +380,26 @@ export class UniLinkSocial {
     if (input.status) args.status = input.status;
     if (input.take !== undefined) args.take = input.take;
     if (input.skip !== undefined) args.skip = input.skip;
-    return parseCampaignList(await this.#text('list_smm_campaigns', args));
+    return this.#read('list_smm_campaigns', args, campaignListFrom, parseCampaignList);
   }
 
   /** One campaign with every platform's post, status, link, error and metrics (get_campaign_details). */
   async getPost(campaignId: number, options: { profileId?: number } = {}): Promise<CampaignDetails> {
     const profileId = await this.#profile(options.profileId);
-    return parseCampaignDetails(await this.#text('get_campaign_details', { profileId, campaignId }));
+    return this.#read('get_campaign_details', { profileId, campaignId }, campaignDetailsFrom, parseCampaignDetails);
   }
 
   /** Cancels a scheduled post; it becomes a draft again (cancel_scheduled_post). */
   async cancel(campaignId: number, options: { profileId?: number } = {}): Promise<CampaignRef> {
     const profileId = await this.#profile(options.profileId);
-    return campaignRef(await this.#text('cancel_scheduled_post', { profileId, campaignId }));
+    return this.#read('cancel_scheduled_post', { profileId, campaignId }, cancelResultFrom, campaignRef);
   }
 
   /** Moves a scheduled post (reschedule_social_post). */
-  async reschedule(input: RescheduleInput): Promise<CampaignRef> {
+  async reschedule(input: RescheduleInput): Promise<RescheduleResult> {
     const timing = when(input);
     const args = { profileId: await this.#profile(input.profileId), campaignId: input.campaignId, ...timing };
-    return campaignRef(await this.#text('reschedule_social_post', args));
+    return this.#read('reschedule_social_post', args, rescheduleResultFrom, campaignRef);
   }
 
   /**
@@ -381,13 +411,13 @@ export class UniLinkSocial {
     if (input.days !== undefined) args.days = input.days;
     if (input.platform) args.platform = input.platform;
     if (input.take !== undefined) args.take = input.take;
-    const text = await this.#text('get_social_analytics', args);
-    return { posts: parseAnalytics(text), text };
+    return this.#read('get_social_analytics', args, analyticsFrom, (text) => ({ posts: parseAnalytics(text), text }));
   }
 
   /** The owner's brand voice, for writing posts in their name (get_brand_brief). Same key rule as analytics(). */
   async brandBrief(profileId?: number): Promise<BrandBrief> {
-    return { text: await this.#text('get_brand_brief', { profileId: await this.#profile(profileId) }) };
+    const args = { profileId: await this.#profile(profileId) };
+    return this.#read('get_brand_brief', args, brandBriefFrom, (text) => ({ text }));
   }
 
   /**

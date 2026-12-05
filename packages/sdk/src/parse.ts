@@ -1,5 +1,6 @@
-// Readers for the tools' text answers. The server answers every tool in text (one `text` content block); the post tools
-// end it with machine-readable lines, the others are read line by line. Lines end in \r\n (the server is .NET).
+// Readers for the tools' text answers, used when a result carries no structuredContent (servers before the next UniLink
+// release; see structured.ts). The server answers every tool in text (one `text` content block); the post tools end it with
+// machine-readable lines, the others are read line by line. Lines end in \r\n (the server is .NET).
 
 import type {
   AccountInfo,

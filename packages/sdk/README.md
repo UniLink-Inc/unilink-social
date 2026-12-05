@@ -56,13 +56,13 @@ repeat, so an app can say why nothing happens for a while.
 | `accounts(profileId?)` | smm_list_connected_accounts | connected accounts per network |
 | `publish({ content, platforms, mediaUrls?, title?, platformOptions?, idempotencyKey?, profileId? })` | publish_to_social | `PostResult` |
 | `schedule({ …same, scheduleAt` or `nextFreeSlot: true })` | schedule_social_post | `PostResult` |
-| `draft({ content, platforms, mediaUrls?, title?, profileId? })` | create_social_draft | `CampaignRef` |
+| `draft({ content, platforms, mediaUrls?, title?, profileId? })` | create_social_draft | `DraftResult` (a `CampaignRef`) |
 | `listPosts({ status?, take?, skip?, profileId? })` | list_smm_campaigns | `CampaignList` |
 | `getPost(campaignId, { profileId? })` | get_campaign_details | `CampaignDetails`, with metrics per network |
 | `cancel(campaignId, { profileId? })` | cancel_scheduled_post | `CampaignRef` (back to draft) |
-| `reschedule({ campaignId, scheduleAt` or `nextFreeSlot: true, profileId? })` | reschedule_social_post | `CampaignRef` |
+| `reschedule({ campaignId, scheduleAt` or `nextFreeSlot: true, profileId? })` | reschedule_social_post | `RescheduleResult` (a `CampaignRef`) |
 | `analytics({ days?, platform?, take?, profileId? })` | get_social_analytics | `SocialAnalytics` (needs the account key, see below) |
-| `brandBrief(profileId?)` | get_brand_brief | `{ text }` (needs the account key) |
+| `brandBrief(profileId?)` | get_brand_brief | `BrandBrief`: `text` (needs the account key) |
 | `uploadMedia({ data, filename, contentType?, profileId? })` | `POST /api/profiles/{id}/social-planner/media` | `{ url, type, bytes, contentType }`; the route ships with the next UniLink Core release |
 | `listTools()`, `callTool(name, args)`, `request(method, params)` | any | raw access to the MCP endpoint |
 
@@ -71,6 +71,8 @@ repeat, so an app can say why nothing happens for a while.
 - `platformOptions`: `tiktok: { privacyLevel }` (required when TikTok is a target), `youtube: { title, privacy }`,
   `instagram: { videoType, format }` (`format: 'story'` needs exactly one media), `pinterest: { title, link }`.
 - Every result keeps the server's own text in `text`.
+- From the next UniLink release the server also sends MCP `structuredContent`; the SDK then reads it (more fields, such
+  as the full `content`; campaign values as codes like `completed`), else the text as today. `types.ts` marks each.
 - `publish` and `schedule` send an `idempotencyKey` (generated when you do not pass one). Calling again with the same
   key returns the first result with `idempotentReplay: true` instead of posting twice. When the answer is lost
   (network failure, timeout, HTTP 502, 504 or 524), the SDK repeats the call with the same key by itself. A `BUSY`

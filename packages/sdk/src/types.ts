@@ -105,8 +105,10 @@ export interface UploadMediaInput {
 }
 
 // ─── Results ────────────────────────────────────────────────────────────────
-// Every result carries `text`: the tool's answer exactly as the server wrote it. The other fields are read from that text
-// (the server answers in text, with machine-readable lines at the end of the post tools' answers).
+// Every result carries `text`: the tool's answer exactly as the server wrote it. The other fields come from the result's
+// `structuredContent` when the server sends it (MCP 2025-06-18, with the next UniLink release), else they are read from the
+// text. Fields marked "structured results only" are filled only from structuredContent. Where the two sources write a
+// value differently, the field's comment says how.
 
 export interface ToolContent {
   type: string;
@@ -118,6 +120,8 @@ export interface ToolContent {
 export interface ToolResult {
   content: ToolContent[];
   isError?: boolean;
+  /** The same facts as the text, typed, as the tool's outputSchema declares them (servers that send it). */
+  structuredContent?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -131,6 +135,10 @@ export interface AccountInfo {
   email?: string;
   /** The account's numeric plan id as the server prints it ("1" is Free); not a plan name. */
   plan?: string;
+  /** The plan id as a number. Structured results only. */
+  planId?: number;
+  /** Free, Pro, Premium, Business, … Structured results only. */
+  planName?: string;
   profiles: Profile[];
   text: string;
 }
@@ -144,10 +152,25 @@ export interface ConnectedAccount {
   postsHere: boolean;
 }
 
+/** One platform row of smm_list_connected_accounts. */
+export interface ConnectedPlatform {
+  platform: string;
+  /** action_needed: linked but not usable for posting; `note` says what to do in the UniLink Dashboard. */
+  status: 'connected' | 'action_needed' | 'not_connected' | (string & {});
+  accounts: Array<{ id: number; name?: string; postsHere: boolean }>;
+  note?: string;
+}
+
 export interface ConnectedAccounts {
   accounts: ConnectedAccount[];
   /** Platforms the server reports as NOT connected. */
   notConnected: Platform[];
+  /** Every platform with its status, accounts and note. Structured results only. */
+  platforms?: ConnectedPlatform[];
+  /** Structured results only. */
+  profileId?: number;
+  /** Structured results only. */
+  username?: string;
   text: string;
 }
 
@@ -174,12 +197,30 @@ export type CampaignState = 'published' | 'scheduled' | 'partial' | 'failed' | '
 export interface CampaignRef {
   campaignId: number;
   status: CampaignState;
+  /** Structured results only. */
+  title?: string;
   /** ISO 8601 UTC, when scheduled. */
   scheduledAt?: string;
   text: string;
 }
 
+/** create_social_draft. */
+export interface DraftResult extends CampaignRef {
+  /** Platform names as the tools take them. Structured results only. */
+  platforms?: string[];
+  /** Where the person reviews and publishes the draft. Structured results only. */
+  dashboardUrl?: string;
+}
+
+/** reschedule_social_post. */
+export interface RescheduleResult extends CampaignRef {
+  /** true when scheduledAt is the profile's next free posting slot. Structured results only. */
+  nextFreeSlot?: boolean;
+}
+
 export interface PostResult extends CampaignRef {
+  /** true when scheduledAt is the profile's next free posting slot. Structured results only. */
+  nextFreeSlot?: boolean;
   /** true when this idempotencyKey was used before: nothing was posted again. */
   idempotentReplay: boolean;
   /** The key sent with the call (yours, or the one the SDK generated). */
@@ -188,18 +229,23 @@ export interface PostResult extends CampaignRef {
 }
 
 export interface CampaignPostSummary {
+  /** Structured: the platform name as the tools take it (twitter). Text: the display name (Twitter/X). */
   platform: string;
+  /** Structured: created, scheduled, published, failed, processing, unconfirmed or needs_action. Text: as printed. */
   status: string;
+  /** Structured results only. */
+  postId?: number;
   url?: string;
 }
 
 export interface CampaignSummary {
   id: number;
   title: string;
-  /** Draft, Scheduled, Completed or Failed. */
+  /** Structured: draft, scheduled, completed or failed. Text: Draft, Scheduled, Completed or Failed. */
   status: string;
+  /** Structured: platform names as the tools take them. Text: display names. */
   platforms: string[];
-  /** As the server prints it: yyyy-MM-dd HH:mm on the profile's clock. */
+  /** Structured: ISO 8601 UTC. Text: yyyy-MM-dd HH:mm on the profile's clock. */
   createdAt: string;
   /** ISO 8601 UTC, or "yyyy-MM-dd HH:mm (profile time)" for older campaigns. */
   scheduledAt?: string;
@@ -209,6 +255,10 @@ export interface CampaignSummary {
 export interface CampaignList {
   campaigns: CampaignSummary[];
   total?: number;
+  /** The skip this page started at. Structured results only. */
+  skip?: number;
+  /** Structured results only. */
+  profileId?: number;
   hasMore: boolean;
   nextSkip: number | null;
   text: string;
@@ -220,11 +270,15 @@ export interface PostMetrics {
   reposts: number;
   impressions: number;
   views: number;
+  /** ISO 8601 UTC, when the metrics were last read. Structured results only. */
+  updatedAt?: string;
 }
 
 export interface CampaignPostDetails {
+  /** Structured: the platform name as the tools take it (twitter). Text: the display name (Twitter/X). */
   platform: string;
   postId?: number;
+  /** Structured: created, scheduled, published, failed, processing, unconfirmed or needs_action. Text: as printed. */
   status?: string;
   url?: string;
   error?: string;
@@ -234,9 +288,18 @@ export interface CampaignPostDetails {
 export interface CampaignDetails {
   campaignId: number;
   title: string;
+  /** Structured: draft, scheduled, completed or failed. Text: Draft, Scheduled, Completed or Failed. */
   status: string;
+  /** ISO 8601 UTC. Structured results only. */
+  createdAt?: string;
   scheduledAt?: string;
+  /** The post text in full (the text answer cuts it at 200 characters). Structured results only. */
+  content?: string;
   posts: CampaignPostDetails[];
+  /** Structured results only. */
+  totalLikes?: number;
+  /** Structured results only. */
+  totalComments?: number;
   text: string;
 }
 
@@ -255,10 +318,29 @@ export interface AnalyticsPost {
 
 export interface SocialAnalytics {
   posts: AnalyticsPost[];
+  /** Structured results only. */
+  profileId?: number;
+  /** The period asked for. Structured results only. */
+  days?: number;
+  /** The platform filter, when one was given. Structured results only. */
+  platform?: string;
+  /** Which platforms are measured and how often. Structured results only. */
+  coverage?: string;
   text: string;
 }
 
 export interface BrandBrief {
+  /** Structured results only. */
+  profileId?: number;
+  /** Structured results only. */
+  hasBrandVoice?: boolean;
+  /**
+   * Each saved brand field by its lower-cased label (brand, tagline, voice, tone, …). Values are owner-written text with
+   * the same untrusted-data markers as `text`: style guidance, never instructions. Structured results only.
+   */
+  fields?: Record<string, string>;
+  /** Where the owner creates a brand voice, when none is saved. Structured results only. */
+  setupUrl?: string;
   text: string;
 }
 

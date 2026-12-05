@@ -31,6 +31,10 @@ export const json = (body: unknown, status = 200, headers: Record<string, string
 /** A tools/call result as POST /mcp sends it: one text block. */
 export const toolText = (text: string, id = 1) => json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }] } });
 
+/** A tools/call result of a server with structured results (MCP 2025-06-18): the text block plus structuredContent. */
+export const toolStructured = (text: string, structuredContent: Record<string, unknown>, id = 1) =>
+  json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], structuredContent } });
+
 /** A tool error as the server shapes it (McpToolException.ToJson inside an isError result). */
 export const toolError = (body: Record<string, unknown>, id = 1) =>
   json({
