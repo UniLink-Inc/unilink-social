@@ -1,19 +1,25 @@
 # UniLink Social
 
+[![npm @unilink/social](https://img.shields.io/npm/v/@unilink/social?label=%40unilink%2Fsocial)](https://www.npmjs.com/package/@unilink/social)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 Post to 13 social networks from code, the terminal, an AI agent or n8n. These are the open-source (MIT) clients for
 [UniLink Social Planner](https://unil.ink/?utm_source=github&utm_medium=oss&utm_campaign=unilink-social): write a
 post once, and UniLink publishes it now, at a set time or in the next free slot of your queue, on every network you
 connected.
 
-| Package | What it is |
-|---|---|
-| [`@unilink/social`](packages/sdk) | TypeScript SDK. No runtime dependencies, Node 20+ (22+ recommended) |
-| [`@unilink/social-mcp`](packages/mcp) | MCP server for Claude Desktop, Cursor and other MCP clients |
-| [`@unilink/social-cli`](packages/cli) | `unilink` command-line tool |
-| [`n8n-nodes-unilink`](packages/n8n) | n8n community node |
+| Package | npm | What it is |
+|---|---|---|
+| [`@unilink/social`](packages/sdk) | [![npm](https://img.shields.io/npm/v/@unilink/social?label=)](https://www.npmjs.com/package/@unilink/social) | TypeScript SDK. No runtime dependencies, Node 20+ (22+ recommended) |
+| [`@unilink/social-mcp`](packages/mcp) | [![npm](https://img.shields.io/npm/v/@unilink/social-mcp?label=)](https://www.npmjs.com/package/@unilink/social-mcp) | MCP server for Claude Desktop, Cursor and other MCP clients |
+| [`@unilink/social-cli`](packages/cli) | [![npm](https://img.shields.io/npm/v/@unilink/social-cli?label=)](https://www.npmjs.com/package/@unilink/social-cli) | `unilink` command-line tool |
+| [`n8n-nodes-unilink`](packages/n8n) | [![npm](https://img.shields.io/npm/v/n8n-nodes-unilink?label=)](https://www.npmjs.com/package/n8n-nodes-unilink) | n8n community node |
 
 Supported networks: Facebook, Instagram, X (Twitter), LinkedIn, Telegram, Pinterest, Threads, Discord, YouTube,
 TikTok, Bluesky, WordPress, Slack.
+
+Need each network's character, media and hashtag limits before you post? See
+[social-post-specs](https://github.com/UniLink-Inc/social-post-specs) (`npm install social-post-specs`).
 
 ## Get an API key
 
